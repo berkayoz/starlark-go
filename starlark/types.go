@@ -543,14 +543,18 @@ func isInstance(x Value, t types.Type) bool {
 	if t == types.Any || t == types.Object {
 		return true
 	}
-	if s, ok := x.(TypedStruct); ok {
-		// Check only the fields that a wanted struct type names,
-		// without computing the type of the whole struct.
-		// (If this fails, the general check below decides, for
-		// example if t is a union with another kind of type.)
-		for _, u := range types.Unfold(t) {
-			if st, ok := u.(*types.StructType); ok && structIsInstance(s, st) {
-				return true
+	// If a struct type is wanted, check only the fields that it names,
+	// without computing the type of the whole struct value. (If this
+	// fails, the general check below decides, for example if t is a
+	// union with another kind of type.) The value is examined only if
+	// t mentions a struct type, so that the checks of other types,
+	// the common case, do not pay for the interface assertion.
+	if wantsStruct(t) {
+		if s, ok := x.(TypedStruct); ok {
+			for _, u := range types.Unfold(t) {
+				if st, ok := u.(*types.StructType); ok && structIsInstance(s, st) {
+					return true
+				}
 			}
 		}
 	}
@@ -565,6 +569,21 @@ func isInstance(x Value, t types.Type) bool {
 		}
 	}
 	return types.AssignableFrom(t, StarlarkType(x), TypeContext())
+}
+
+// wantsStruct reports whether t is a struct type or a union containing one.
+func wantsStruct(t types.Type) bool {
+	switch t := t.(type) {
+	case *types.StructType:
+		return true
+	case *types.UnionType:
+		for _, u := range t.Types() {
+			if _, ok := u.(*types.StructType); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // structIsInstance reports whether the struct type t is assignable
