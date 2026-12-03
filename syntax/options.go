@@ -57,10 +57,21 @@ type FileOptions struct {
 	// results of calls to functions with annotated signatures to be
 	// checked against their declared types at run time. It implies
 	// that names within type expressions are resolved.
+	//
+	// CheckUntypedCalls extends static type checking, which otherwise
+	// applies only to typed code, to the calls and dot expressions of
+	// untyped code: the arguments of calls are checked against the
+	// types of the callees, and the fields of dot expressions against
+	// the types of their operands. Within untyped code, only the
+	// declared types of symbols are used: unannotated variables and
+	// parameters have type Any, even if a type could be inferred, and
+	// no other errors are reported. It has no effect unless
+	// StaticTypeCheck is set (and so TypeSyntax).
 	TypeSyntax           bool
 	TolerateInvalidTypes bool
 	StaticTypeCheck      bool
 	DynamicTypeCheck     bool
+	CheckUntypedCalls    bool
 
 	// compiler
 	Recursion bool // disable recursion check for functions in this file

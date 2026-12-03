@@ -396,3 +396,44 @@ var (
 	}, true}
 	intSeqT = &testCollType{testObjType{name: "IntSeq", supers: []types.Type{types.Sequence(types.Int)}}, false}
 )
+
+// With CheckUntypedCalls, the calls and dot expressions of untyped
+// code are checked against declared types (here, those of typed
+// built-ins and application values). Without it (the default),
+// untyped code is not checked.
+func TestStaticTypeCheckUntypedCalls(t *testing.T) {
+	const src = `
+def main(ctx):
+    deploy("web", replica = 3)
+    deploy(ctx.name, replicas = ctx.replicas)
+    typed_method_value.deploy(replicas = "3")
+    k8s_obj.spce
+    x = 1
+    x + "a"
+    return [deploy(n) for n in ctx.names]
+`
+	for _, enabled := range []bool{false, true} {
+		opts := staticOpts()
+		opts.CheckUntypedCalls = enabled
+		f, err := opts.Parse("main.star", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = FileProgramEnv(f, staticPredeclared())
+		var got []string
+		for _, e := range positionedErrors(err) {
+			got = append(got, e.Error())
+		}
+		var want []string
+		if enabled {
+			want = []string{
+				"main.star:3:19: 'deploy()' got unexpected keyword argument: replica (did you mean 'replicas'?)",
+				"main.star:5:31: in call to 'typed_method_value.deploy()', parameter 'replicas' got value of type 'str', want 'int'",
+				"main.star:6:12: 'k8s_obj' of type 'Deployment' does not have field 'spce'",
+			}
+		}
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("CheckUntypedCalls=%t: got errors:\n%s\nwant:\n%s", enabled, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+}

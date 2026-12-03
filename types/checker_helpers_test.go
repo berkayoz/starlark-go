@@ -161,3 +161,22 @@ func useCollectionsModule(h *harness) {
 		h.module.predeclared[t.name] = types.WrapType(t.name, t)
 	}
 }
+
+// useUntypedCallsModule enables CheckUntypedCalls, and predeclares
+// typed values (and the collection types of useCollectionsModule):
+//
+//	deploy(name: str, *, replicas: int = 1) -> Obj
+//	want_int(x: int) -> None
+//	obj: Obj
+//	maybe_int: int | None
+func useUntypedCallsModule(h *harness) {
+	useCollectionsModule(h)
+	h.opts.CheckUntypedCalls = true
+	h.module.predeclaredTypes = map[string]types.Type{
+		"deploy": types.NewCallable([]string{"name", "replicas"}, []types.Type{types.Str, types.Int},
+			0, 1, []bool{true, false}, nil, nil, objT),
+		"want_int":  types.NewCallable([]string{"x"}, []types.Type{types.Int}, 0, 1, []bool{true}, nil, nil, types.None),
+		"obj":       objT,
+		"maybe_int": types.Union(types.Int, types.None),
+	}
+}

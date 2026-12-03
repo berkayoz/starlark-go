@@ -21,6 +21,7 @@ The features are controlled by fields of `syntax.FileOptions`
 | `StaticTypeCheck`      | `-statictypes`  | Check types statically, before execution. |
 | `DynamicTypeCheck`     | `-dynamictypes` | Check the arguments, default values, and results of calls to annotated functions at run time. |
 | `TolerateInvalidTypes` |                 | Accept any expression as a type annotation (for forward compatibility); ignored if types are checked. |
+| `CheckUntypedCalls`    |                 | With `StaticTypeCheck`, also check the calls and dot expressions of untyped code (see below). |
 
 Either form of checking requires `TypeSyntax`. Unlike in Bazel, where
 type syntax and static checking are now on by default, all of these
@@ -111,6 +112,24 @@ and does not extend into nested functions or lambdas.
 In a REPL session, the globals defined by previous inputs have the
 types of their current values.
 
+With the `CheckUntypedCalls` option, static checking extends to the
+calls and dot expressions of untyped code: the arguments of calls are
+checked against the types of their callees, such as typed predeclared
+or loaded functions, and the fields of dot expressions against the
+types of their operands. Only declared types are used: in untyped
+code, unannotated variables and parameters have type `Any`, even if a
+type could be inferred (as do functions with unannotated signatures),
+and no errors other than those of calls and dot expressions are
+reported. For example, given a predeclared typed function
+`Deployment(*, metadata: ..., spec: ...)`:
+
+```python
+def main(ctx):                                 # untyped
+    d = Deployment(metdata = ctx.metadata)     # error: unexpected keyword argument metdata
+    d.spce                                     # no error: d is untyped
+    Deployment(metadata = ctx.metadata).spce   # error: no field spce
+```
+
 The static types of built-in functions and of the methods of the
 built-in types are derived from the annotations of the Java
 implementation (see `starlark/builtin_signatures.go`).
@@ -196,6 +215,8 @@ implementation (see `starlark/builtin_signatures.go`).
 ## Differences from the Java implementation
 
 - All options are off by default.
+- `CheckUntypedCalls` (checking the calls of untyped code) is a Go
+  extension.
 - Comparisons with `None` narrow the types of variables (see above).
 - Go executes `load` statements at run time, after compilation, so the
   types of loaded symbols are available only if the application

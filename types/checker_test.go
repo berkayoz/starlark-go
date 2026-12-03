@@ -27,6 +27,9 @@ func TestCheckFiles(t *testing.T) {
 		if strings.Contains(chunk.Source, "option:collections") {
 			useCollectionsModule(h)
 		}
+		if strings.Contains(chunk.Source, "option:untypedcalls") {
+			useUntypedCallsModule(h)
+		}
 		for line, msgs := range checkErrors(h, filename, chunk.Source) {
 			// chunkedfile permits one expectation per line,
 			// so match the errors on a line together.
@@ -1062,4 +1065,52 @@ func TestCheckerInferStructPlus(t *testing.T) {
 		{"a + p", decls, types.PartialStruct(map[string]types.Type{"x": types.Any, "y": types.Any, "z": types.Str})},
 		{"p + a", decls, types.PartialStruct(map[string]types.Type{"x": types.Int, "y": types.Str, "z": types.Str})},
 	})
+}
+
+// Checking untyped code (CheckUntypedCalls) records nothing in the
+// table: neither the inferred types of variables, nor the refined
+// types of lambdas, which would change the compiled types of functions.
+// Without the option, untyped code is not checked.
+func TestCheckerUntypedCallsTable(t *testing.T) {
+	const src = `
+def f(x):
+    y = deploy("web")
+    g = lambda: 1
+    deploy(1)
+    return [i for i in [1]]
+`
+	for _, enabled := range []bool{false, true} {
+		h := newHarness(t)
+		useUntypedCallsModule(h)
+		h.opts.CheckUntypedCalls = enabled
+		f, table := h.check(src)
+
+		var errs []string
+		for _, e := range table.Errors() {
+			errs = append(errs, e.Error())
+		}
+		want := ""
+		if enabled {
+			want = "test.star:4:12: in call to 'deploy()', parameter 'name' got value of type 'int', want 'str'"
+		}
+		if got := strings.Join(errs, "\n"); got != want {
+			t.Errorf("CheckUntypedCalls=%t: got errors %q, want %q", enabled, got, want)
+		}
+
+		syntax.Walk(f, func(n syntax.Node) bool {
+			switch n := n.(type) {
+			case *syntax.Ident:
+				if b, ok := n.Binding.(*resolve.Binding); ok && b.Scope == resolve.Local && n.Name != "x" {
+					if typ := table.BindingType(b); typ != nil {
+						t.Errorf("CheckUntypedCalls=%t: %s has type %s, want none", enabled, n.Name, typ)
+					}
+				}
+			case *syntax.LambdaExpr:
+				if typ := table.AnnotatedFuncType(n.Function.(*resolve.Function)); typ != nil {
+					t.Errorf("CheckUntypedCalls=%t: lambda has type %s, want none", enabled, typ)
+				}
+			}
+			return true
+		})
+	}
 }

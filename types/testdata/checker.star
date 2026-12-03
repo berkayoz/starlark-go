@@ -7,8 +7,10 @@
 # The error message includes the position, so a pattern beginning
 # ":COL: " also checks the column. A chunk containing "option:foo"
 # predeclares the types Foo and MutableFoo (see checkerUseFooModule),
-# and one containing "option:collections" predeclares the
-# application-defined collection types of useCollectionsModule.
+# one containing "option:collections" predeclares the
+# application-defined collection types of useCollectionsModule, and
+# one containing "option:untypedcalls" enables CheckUntypedCalls and
+# predeclares the typed values of useUntypedCallsModule.
 
 # assignment_simple
 n: int = 123
@@ -1221,3 +1223,57 @@ d: struct[{"x": Any, "y": Any, "z": str}, ...] = a + p
 e: struct[{"x": int}] = a + p
 f: struct[{"x": int}] = p + a
 a + 1 ### `operator '\+' cannot be applied to types 'struct\[{"x": int, "y": str}\]' and 'int'`
+---
+# untyped_calls option:untypedcalls
+# With CheckUntypedCalls, the calls and dot expressions of untyped code
+# (here, a file without type syntax) are checked against declared types.
+def main(ctx, x, n = deploy(1)): ### `:29: in call to 'deploy\(\)', parameter 'name' got value of type 'int', want 'str'`
+    deploy("web", replica = 3) ### `:19: 'deploy\(\)' got unexpected keyword argument: replica \(did you mean 'replicas'\?\)`
+    deploy() ### `'deploy\(\)' missing 1 required argument: name`
+    deploy("web", 3) ### `'deploy\(\)' accepts exactly 1 positional argument but got 2`
+    deploy(x, replicas = ctx.replicas)  # unannotated parameters are Any
+    deploy("web").spce ### `'deploy\("web"\)' of type 'Obj' does not have field 'spce'`
+    r = obj.spec.replicas + deploy("web").spec.replicas
+    obj.knid ### `'obj' of type 'Obj' does not have field 'knid'`
+    obj.knid = "x" ### `'obj' of type 'Obj' does not have field 'knid'`
+    want_int(obj.kind) ### `in call to 'want_int\(\)', parameter 'x' got value of type 'str', want 'int'`
+    want_int(obj.spec.replicas)
+    for i in [deploy(1)]: ### `parameter 'name' got value of type 'int'`
+        want_int(i)
+    return [deploy(name = i) for i in ["a", "b"]]
+
+d = deploy("web")
+d.spce  # unannotated variables are Any, even if a type could be inferred
+y = 1
+deploy(y)
+"a" + 1  # only the errors of calls and dot expressions are reported
+obj["kidn"]
+z = [1, 2]
+z.append("x")
+want_int("a" if y else 1) ### `got value of type 'int \| str', want 'int'`
+want_int(maybe_int) ### `got value of type 'int \| None', want 'int'`
+---
+# untyped_calls_mixed option:untypedcalls
+# In a file with type syntax, typed code is checked as usual, and
+# untyped code only for its calls and dot expressions.
+top: int = 1
+m: int | None = None
+inferred = deploy("web")
+inferred.spce ### `does not have field 'spce'`
+
+def untyped(a):
+    inferred.spce  # an inferred global has type Any in untyped code
+    want_int(top)
+    want_int(m) ### `got value of type 'int \| None', want 'int'`
+    if m != None:
+        want_int(m)  # narrowing applies
+    want_int("top") ### `parameter 'x' got value of type 'str', want 'int'`
+    top + "a"
+    f = lambda: deploy(1) ### `parameter 'name' got value of type 'int', want 'str'`
+
+    def typed(b: int) -> str:
+        top + "a" ### `operator '\+' cannot be applied to types 'int' and 'str'`
+        want_int(a)
+        return b ### `typed\(\) declares return type 'str' but may return 'int'`
+
+    return typed

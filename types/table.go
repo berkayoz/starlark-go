@@ -41,6 +41,8 @@ func (e ErrorList) Error() string { return e[0].Error() }
 type Table struct {
 	// types of bindings (declared or inferred); keyed by canonical binding.
 	bindingTypes map[*resolve.Binding]Type
+	// bindings whose types in bindingTypes were inferred by the checker.
+	inferred map[*resolve.Binding]bool
 	// functions with unannotated signatures, whose type is computed on demand.
 	unannotated map[*resolve.Binding]*resolve.Function
 	// type constructors associated with global or file-local bindings.
@@ -64,6 +66,7 @@ type tableError struct {
 func newTable() *Table {
 	return &Table{
 		bindingTypes:   make(map[*resolve.Binding]Type),
+		inferred:       make(map[*resolve.Binding]bool),
 		unannotated:    make(map[*resolve.Binding]*resolve.Function),
 		ctors:          make(map[*resolve.Binding]Constructor),
 		funcTypes:      make(map[*resolve.Function]*GeneralCallable),
@@ -119,6 +122,26 @@ func (t *Table) BindingType(b *resolve.Binding) Type {
 	return nil
 }
 
+// declaredType returns the type of the binding if it was declared
+// (by an annotation, a def statement with annotations, a load
+// statement, or the environment), or nil otherwise. Unlike
+// BindingType, it excludes the types inferred by the checker, and
+// those of functions with unannotated signatures.
+func (t *Table) declaredType(b *resolve.Binding) Type {
+	b = canonical(b)
+	if t.inferred[b] {
+		return nil
+	}
+	return t.bindingTypes[b]
+}
+
+// setInferredType records the inferred type of an untyped binding.
+func (t *Table) setInferredType(b *resolve.Binding, typ Type) {
+	b = canonical(b)
+	t.bindingTypes[b] = typ
+	t.inferred[b] = true
+}
+
 func (t *Table) hasBindingType(b *resolve.Binding) bool {
 	b = canonical(b)
 	_, ok1 := t.bindingTypes[b]
@@ -129,6 +152,7 @@ func (t *Table) hasBindingType(b *resolve.Binding) bool {
 func (t *Table) setDeclaredType(b *resolve.Binding, typ Type) {
 	b = canonical(b)
 	delete(t.unannotated, b)
+	delete(t.inferred, b)
 	t.bindingTypes[b] = typ
 }
 
@@ -141,6 +165,7 @@ func (t *Table) setUnannotatedFunc(b *resolve.Binding, fn *resolve.Function) {
 func (t *Table) clearType(b *resolve.Binding) {
 	b = canonical(b)
 	delete(t.bindingTypes, b)
+	delete(t.inferred, b)
 	delete(t.unannotated, b)
 }
 

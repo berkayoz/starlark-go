@@ -27,10 +27,17 @@ import (
 // assignment in typed code.
 //
 // Type annotations are not traversed by the checker.
+//
+// Untyped code is not checked, unless the file option
+// CheckUntypedCalls is set; then the checker infers the types of its
+// expressions using only declared types, and reports only errors in
+// calls and dot expressions (see untypedMode).
 type checker struct {
 	table  *Table
 	module Module
 	ctx    Context
+
+	checkUntypedCalls bool // check the calls of untyped code
 
 	// stack of enclosing def statements (nil => toplevel);
 	// empty when inferring the type of a lone expression.
@@ -50,7 +57,16 @@ func newFuncState(fn *resolve.Function) *funcState {
 	return &funcState{fn: fn, returns: make(map[syntax.Stmt]bool), fails: make(map[syntax.Stmt]bool)}
 }
 
+// errorf reports a type error, unless in untyped code (see untypedMode).
 func (c *checker) errorf(pos syntax.Position, format string, args ...any) {
+	if !c.untypedMode() {
+		c.table.addError(pos, fmt.Sprintf(format, args...), false)
+	}
+}
+
+// errorfUntyped reports a type error, even in untyped code. It is used
+// for the errors of calls and dot expressions.
+func (c *checker) errorfUntyped(pos syntax.Position, format string, args ...any) {
 	c.table.addError(pos, fmt.Sprintf(format, args...), false)
 }
 
@@ -59,6 +75,7 @@ func (c *checker) errorf(pos syntax.Position, format string, args ...any) {
 // Errors are recorded in the table; see [Table.Errors].
 func Check(file *syntax.File, table *Table, module Module) {
 	c := &checker{table: table, module: module, ctx: module.Context()}
+	c.checkUntypedCalls = file.Options.CheckUntypedCalls
 	c.funcs = []*funcState{newFuncState(nil)}
 	c.stmts(file.Stmts)
 }
@@ -79,6 +96,23 @@ func (c *checker) usesTypeSyntax() bool {
 	return len(c.funcs) == 0 || c.table.UsesTypeSyntax(c.funcs[len(c.funcs)-1].fn)
 }
 
+// checks reports whether the current node must be checked: it is in
+// typed code, or in untyped code with CheckUntypedCalls.
+func (c *checker) checks() bool {
+	return c.checkUntypedCalls || c.usesTypeSyntax()
+}
+
+// untypedMode reports whether the checker is checking untyped code
+// (with CheckUntypedCalls). In this mode, it uses only the declared
+// types of symbols, so that unannotated variables and parameters have
+// type Any; it reports only the errors of calls and dot expressions
+// (errorfUntyped), not those that may arise from the inference of
+// types; and it records nothing in the table (neither the inferred
+// types of variables nor the refined types of lambdas).
+func (c *checker) untypedMode() bool {
+	return c.checkUntypedCalls && !c.usesTypeSyntax()
+}
+
 // typeOf returns the type of an identifier's symbol (Any if unknown).
 func (c *checker) typeOf(id *syntax.Ident) Type {
 	b := binding(id)
@@ -92,7 +126,11 @@ func (c *checker) typeOf(id *syntax.Ident) Type {
 		if nt, ok := c.narrowings[canonical(b)]; ok {
 			return nt
 		}
-		t = c.table.BindingType(b)
+		if c.untypedMode() {
+			t = c.table.declaredType(b)
+		} else {
+			t = c.table.BindingType(b)
+		}
 	}
 	if t == nil {
 		t = Any
@@ -141,7 +179,7 @@ func (c *checker) infer(e syntax.Expr) Type {
 		c.unnarrowed(func() { result = c.infer(e.Body) })
 		fn := e.Function.(*resolve.Function)
 		orig := c.table.FuncType(fn)
-		if orig.ResultType() == result {
+		if orig.ResultType() == result || c.untypedMode() {
 			return orig
 		}
 		// Update the lambda's type with a more precise result type.
@@ -307,7 +345,7 @@ func (c *checker) inferDotUnfolded(dot *syntax.DotExpr, objType Type) []Type {
 	for _, t := range elems {
 		ft := Field(t, name, c.ctx)
 		if ft == nil {
-			c.errorf(dot.Dot, "'%s' of type '%s' does not have field '%s'", exprString(dot.X), objType, name)
+			c.errorfUntyped(dot.Dot, "'%s' of type '%s' does not have field '%s'", exprString(dot.X), objType, name)
 			return []Type{Any}
 		}
 		results = append(results, ft)
@@ -650,7 +688,7 @@ func (c *checker) inferCall(call *syntax.CallExpr) Type {
 		t := c.infer(ca.kwargs)
 		kwargsValue = findMappingValueType(t, c.ctx)
 		if kwargsValue == nil {
-			c.errorf(syntax.Start(ca.kwargs), "argument after ** must be a dict with string keys, not '%s'", t)
+			c.errorfUntyped(syntax.Start(ca.kwargs), "argument after ** must be a dict with string keys, not '%s'", t)
 			return Any
 		}
 	}
@@ -658,7 +696,7 @@ func (c *checker) inferCall(call *syntax.CallExpr) Type {
 		t := c.infer(ca.varargs)
 		varargsElem = findSequenceElemType(t, c.ctx)
 		if varargsElem == nil {
-			c.errorf(syntax.Start(ca.varargs), "argument after * must be a sequence, not '%s'", t)
+			c.errorfUntyped(syntax.Start(ca.varargs), "argument after * must be a sequence, not '%s'", t)
 			return Any
 		}
 	}
@@ -684,7 +722,7 @@ func (c *checker) inferCall(call *syntax.CallExpr) Type {
 		}
 		callable := AsCallable(fe, c.ctx)
 		if callable == nil {
-			c.errorf(syntax.Start(call.Fn), "'%s' is not callable; got type '%s'", exprString(call.Fn), fnType)
+			c.errorfUntyped(syntax.Start(call.Fn), "'%s' is not callable; got type '%s'", exprString(call.Fn), fnType)
 			return Any
 		}
 
@@ -721,7 +759,7 @@ func (c *checker) inferCall(call *syntax.CallExpr) Type {
 				if _, ok := callable.(*SimpleCallableType); ok {
 					desc = fmt.Sprintf("#%d", paramIndex+1)
 				}
-				c.errorf(syntax.Start(arg), "in call to '%s()', parameter %s got value of type '%s', want '%s'",
+				c.errorfUntyped(syntax.Start(arg), "in call to '%s()', parameter %s got value of type '%s', want '%s'",
 					exprString(call.Fn), desc, argTypes[i], paramType)
 				return Any
 			}
@@ -801,7 +839,7 @@ func (c *checker) checkResidualPositional(residual []int, call *syntax.CallExpr,
 	}
 	if callable.VarargsType() == nil {
 		// The callee does not accept residual positional arguments.
-		c.errorf(syntax.Start(ca.args[callable.NumPositionalParams()]), "'%s()' %s but got %d",
+		c.errorfUntyped(syntax.Start(ca.args[callable.NumPositionalParams()]), "'%s()' %s but got %d",
 			exprString(call.Fn), describePositionals(callable), ca.numPositional)
 		return false
 	}
@@ -834,7 +872,7 @@ func (c *checker) checkResidualNamed(residual []int, call *syntax.CallExpr, ca *
 				hint = fmt.Sprintf(" (did you mean '%s'?)", n)
 			}
 		}
-		c.errorf(syntax.Start(ca.args[residual[0]]), "'%s()' got unexpected keyword argument%s: %s%s",
+		c.errorfUntyped(syntax.Start(ca.args[residual[0]]), "'%s()' got unexpected keyword argument%s: %s%s",
 			exprString(call.Fn), plural(len(names)), strings.Join(names, ", "), hint)
 		return false
 	}
@@ -881,10 +919,10 @@ func (c *checker) checkMissingMandatory(seen []string, hasVarargs, hasKwargs boo
 		return true
 	}
 	if _, ok := callable.(*SimpleCallableType); ok {
-		c.errorf(call.Lparen, "'%s()' %s but got %d",
+		c.errorfUntyped(call.Lparen, "'%s()' %s but got %d",
 			exprString(call.Fn), describePositionals(callable), ca.numPositional)
 	} else {
-		c.errorf(call.Lparen, "'%s()' missing %d required argument%s: %s",
+		c.errorfUntyped(call.Lparen, "'%s()' missing %d required argument%s: %s",
 			exprString(call.Fn), len(missing), plural(len(missing)), strings.Join(missing, ", "))
 	}
 	return false
@@ -909,7 +947,7 @@ func describePositionals(callable CallableType) string {
 
 func (c *checker) checkAssignable(lhs, rhs Type, call *syntax.CallExpr, node syntax.Node, what string) bool {
 	if lhs != nil && rhs != nil && !AssignableFrom(lhs, rhs, c.ctx) {
-		c.errorf(syntax.Start(node), "in call to '%s()', %s must be '%s', not '%s'",
+		c.errorfUntyped(syntax.Start(node), "in call to '%s()', %s must be '%s', not '%s'",
 			exprString(call.Fn), what, lhs, rhs)
 		return false
 	}
@@ -968,6 +1006,10 @@ func (c *checker) checkForClause(vars, iterable syntax.Expr, what string) {
 // been reduced to a type. This allows (x, y) = [1, 2] to succeed even
 // though a list is not assignable to a tuple type.
 func (c *checker) assign(lhs syntax.Expr, rhs Type) {
+	if c.untypedMode() {
+		c.untypedTarget(lhs)
+		return
+	}
 	switch l := lhs.(type) {
 	case *syntax.ParenExpr:
 		c.assign(l.X, rhs)
@@ -990,7 +1032,29 @@ func (c *checker) assign(lhs syntax.Expr, rhs Type) {
 
 	if id, ok := lhs.(*syntax.Ident); ok && c.table.BindingType(binding(id)) == nil {
 		// Infer the type of an untyped variable from its first assignment.
-		c.table.bindingTypes[canonical(binding(id))] = Lvalue(rhs)
+		c.table.setInferredType(binding(id), Lvalue(rhs))
+	}
+}
+
+// untypedTarget checks the calls and dot expressions within the
+// target of an assignment in untyped code. The assignment itself is
+// not checked, and the types of variables are not inferred.
+func (c *checker) untypedTarget(lhs syntax.Expr) {
+	switch l := lhs.(type) {
+	case *syntax.Ident:
+		// untyped
+	case *syntax.ParenExpr:
+		c.untypedTarget(l.X)
+	case *syntax.TupleExpr:
+		for _, x := range l.List {
+			c.untypedTarget(x)
+		}
+	case *syntax.ListExpr:
+		for _, x := range l.List {
+			c.untypedTarget(x)
+		}
+	default:
+		c.inferTarget(lhs)
 	}
 }
 
@@ -1100,7 +1164,7 @@ func (c *checker) stmts(stmts []syntax.Stmt) {
 func (c *checker) stmt(stmt syntax.Stmt) {
 	switch stmt := stmt.(type) {
 	case *syntax.AssignStmt:
-		if !c.usesTypeSyntax() {
+		if !c.checks() {
 			return
 		}
 		if stmt.Op != syntax.EQ {
@@ -1123,7 +1187,7 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 		}
 
 	case *syntax.ForStmt:
-		if c.usesTypeSyntax() {
+		if c.checks() {
 			c.checkForClause(stmt.Vars, stmt.X, "'for' loop")
 		}
 		// Visit the body even in untyped code;
@@ -1131,7 +1195,7 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 		c.stmts(stmt.Body)
 
 	case *syntax.WhileStmt:
-		if c.usesTypeSyntax() {
+		if c.checks() {
 			c.infer(stmt.Cond)
 		}
 		c.narrowed(c.facts(stmt.Cond, true), func() { c.stmts(stmt.Body) })
@@ -1140,7 +1204,7 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 		c.def(stmt)
 
 	case *syntax.IfStmt:
-		if c.usesTypeSyntax() {
+		if c.checks() {
 			c.infer(stmt.Cond)
 		}
 		// Visit the branches even in untyped code;
@@ -1149,7 +1213,7 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 		c.narrowed(c.facts(stmt.Cond, false), func() { c.stmts(stmt.False) })
 
 	case *syntax.ExprStmt:
-		if !c.usesTypeSyntax() {
+		if !c.checks() {
 			return
 		}
 		// Never indicates an expression with an unreachable value,
@@ -1159,7 +1223,7 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 		}
 
 	case *syntax.ReturnStmt:
-		if !c.usesTypeSyntax() {
+		if !c.checks() {
 			return
 		}
 		result := None
@@ -1205,6 +1269,13 @@ func (c *checker) def(def *syntax.DefStmt) {
 						def.Name.Name, param.X.(*syntax.Ident).Name, t, want)
 				}
 				j++
+			}
+		}
+	} else if c.untypedMode() {
+		// Check the calls and dot expressions of the default values.
+		for _, param := range def.Params {
+			if binary, ok := param.(*syntax.BinaryExpr); ok {
+				c.infer(binary.Y)
 			}
 		}
 	}
