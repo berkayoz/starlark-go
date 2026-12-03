@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"sort"
+	"strings"
 	"sync"
 
 	"go.starlark.net/resolve"
@@ -355,7 +357,8 @@ func builtinType(b *Builtin) types.Type {
 // specified predeclared environment (and, for a REPL, globals).
 type typesModule struct {
 	predeclared StringDict
-	globals     StringDict // may be nil
+	globals     StringDict   // may be nil
+	loader      types.Loader // may be nil
 }
 
 var _ types.Module = (*typesModule)(nil)
@@ -400,6 +403,53 @@ func TypeModule(predeclared StringDict) types.Module {
 	return &typesModule{predeclared: predeclared}
 }
 
+// LoadableModule returns a [types.LoadableModule] describing a module
+// that has already been executed, given its globals, for use by a
+// [types.Loader] (see [FileProgramLoader]).
+//
+// Its exports are the module's globals, except those whose names
+// begin with an underscore, which cannot be loaded. The type of each is
+// [StarlarkType] of its value; for example, a function with an
+// annotated signature has its declared type, and an unannotated
+// function a callable type whose parameters and result are Any. An
+// export is a type constructor (and so may be used within type
+// expressions) if its value implements [TypeConstructorValue], as
+// does the value of a type alias statement.
+func LoadableModule(globals StringDict) types.LoadableModule {
+	return loadableModule(globals)
+}
+
+type loadableModule StringDict
+
+func (m loadableModule) HasExport(name string) bool {
+	return !strings.HasPrefix(name, "_") && StringDict(m).Has(name)
+}
+
+func (m loadableModule) Exports() []string {
+	var names []string
+	for name := range m {
+		if !strings.HasPrefix(name, "_") {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (m loadableModule) ExportType(name string) types.Type {
+	if v, ok := m[name]; ok {
+		return StarlarkType(v)
+	}
+	return nil
+}
+
+func (m loadableModule) ExportConstructor(name string) types.Constructor {
+	if tc, ok := m[name].(TypeConstructorValue); ok {
+		return tc.TypeConstructor()
+	}
+	return nil
+}
+
 // tagAndCheck performs type tagging and (if enabled) static type
 // checking of a resolved file. It returns nil if type information
 // is not required.
@@ -407,9 +457,7 @@ func tagAndCheck(f *syntax.File, module *typesModule) (*types.Table, error) {
 	if !f.Options.ResolveTypes() {
 		return nil, nil
 	}
-	// TODO(adonovan): provide the types of loaded symbols.
-	// This requires that loads are performed before compilation.
-	table := types.Tag(f, module, nil)
+	table := types.Tag(f, module, module.loader)
 	if err := table.Err(); err != nil {
 		return nil, err
 	}

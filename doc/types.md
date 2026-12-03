@@ -125,6 +125,36 @@ implementation (see `starlark/builtin_signatures.go`).
   tagging and checking when the options require them. (`FileProgram`
   does not know the predeclared values, so predeclared names have type
   `Any` and cannot be used as types.)
+- `starlark.FileProgramLoader` is like `FileProgramEnv`, but it also
+  takes a `types.Loader` that provides the static view of each loaded
+  module. Loaded symbols then have types, both for static checking
+  and for the types of the file's functions used by dynamic checking,
+  and loaded type constructors (such as type aliases) may be used in
+  type expressions. The loader is called once per load statement, in
+  order, with its module name; an error it returns is reported at the
+  load statement. Since Go Starlark executes loads at run time, the
+  application must execute the loaded modules itself (for example,
+  by calling its `Thread.Load` for each `load.ModuleName()` of the
+  file) before compiling the file. `starlark.LoadableModule(globals)`
+  describes a module so executed: its exports are its globals (except
+  those beginning with `_`), each having the type `StarlarkType` of
+  its value, and those implementing `TypeConstructorValue` are type
+  constructors.
+
+  ```go
+  for _, stmt := range f.Stmts {
+      if load, ok := stmt.(*syntax.LoadStmt); ok {
+          thread.Load(thread, load.ModuleName()) // executes and caches the module
+      }
+  }
+  prog, err := starlark.FileProgramLoader(f, predeclared, func(module string) (types.LoadableModule, error) {
+      globals, err := thread.Load(thread, module) // from the cache
+      if err != nil {
+          return nil, err
+      }
+      return starlark.LoadableModule(globals), nil
+  })
+  ```
 - `starlark.StarlarkType(v)` returns the type of a value, as used by
   dynamic checking. Application values may implement
   `starlark.TypedValue` to declare their type, and
@@ -134,8 +164,13 @@ implementation (see `starlark/builtin_signatures.go`).
 
 - All options are off by default.
 - Comparisons with `None` narrow the types of variables (see above).
-- The types of `load`ed symbols are not available, because Go loads
-  modules at run time, after compilation: loaded symbols are untyped.
+- Go executes `load` statements at run time, after compilation, so the
+  types of loaded symbols are available only if the application
+  executes the loaded modules first and provides their static views
+  to `FileProgramLoader`; otherwise loaded symbols are untyped. The
+  type of a loaded symbol is that of its value (`StarlarkType`), not
+  the type declared in its module: for example, a global `x: list[int] = []`
+  of a loaded (and therefore frozen) module has type `list[Never]`.
 - Type checking of expressions evaluated by `EvalExprOptions` is not
   performed.
 - Bazel-specific types (providers, `Label`, `select`, rule attributes)

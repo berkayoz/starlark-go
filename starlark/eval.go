@@ -421,7 +421,33 @@ func FileProgram(f *syntax.File, isPredeclared func(string) bool) (*Program, err
 // [syntax.FileOptions.ResolveTypes]). Predeclared values that
 // implement [TypeConstructorValue] may be used within type expressions.
 func FileProgramEnv(f *syntax.File, predeclared StringDict) (*Program, error) {
-	return fileProgram(f, predeclared.Has, &typesModule{predeclared: predeclared})
+	return FileProgramLoader(f, predeclared, nil)
+}
+
+// FileProgramLoader is like [FileProgramEnv], but it is also provided
+// with a loader for the static types of the symbols loaded by the
+// file's load statements. If the loader is nil, loaded symbols are
+// untyped, as with [FileProgramEnv].
+//
+// When type checking is enabled (see [syntax.FileOptions.ResolveTypes]),
+// loaded symbols have the types reported by the loader, both for
+// static checking and for the types of the file's functions used by
+// dynamic checking, and loaded values that are type constructors (see
+// [types.LoadableModule.ExportConstructor]), such as type aliases,
+// may be used within type expressions. Otherwise the loader is not
+// called.
+//
+// The loader is called once for each load statement, in order,
+// with the statement's module name (see [syntax.LoadStmt.ModuleName]).
+// An error it returns is reported at the load statement. Because Go
+// Starlark executes load statements at run time, after compilation,
+// the application must load the modules itself, typically by
+// calling its [Thread.Load] function for each load statement of the
+// file; [LoadableModule] provides the static view of the globals of
+// a module so loaded. When the program is later executed, its load
+// statements must yield the same modules (for example, from a cache).
+func FileProgramLoader(f *syntax.File, predeclared StringDict, loader types.Loader) (*Program, error) {
+	return fileProgram(f, predeclared.Has, &typesModule{predeclared: predeclared, loader: loader})
 }
 
 func fileProgram(f *syntax.File, isPredeclared func(string) bool, tmodule *typesModule) (*Program, error) {

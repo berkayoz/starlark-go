@@ -60,6 +60,11 @@ type LoadableModule interface {
 }
 
 // A Loader returns the static view of the named module, or an error.
+//
+// [Tag] calls the loader once for each load statement of the file, in
+// order, with the module name of the statement (see
+// [syntax.LoadStmt.ModuleName]); it reports an error returned by the
+// loader, or a nil module, at the load statement.
 type Loader func(module string) (LoadableModule, error)
 
 // A tagger determines the types of the variables and functions of a
@@ -94,8 +99,9 @@ func (tg *tagger) errorfTyped(pos syntax.Position, format string, args ...any) {
 // [syntax.FileOptions.ResolveTypes], based on its type annotations,
 // and returns a new type table.
 //
-// The loader is used to obtain the types of loaded symbols. If it is
-// nil, loaded symbols are untyped.
+// The loader is used to obtain the types of loaded symbols, and the
+// type constructors they denote (see [Loader]). If it is nil, loaded
+// symbols are untyped, and cannot be used as types.
 //
 // Errors are recorded in the table; see [Table.Errors].
 func Tag(file *syntax.File, module Module, loader Loader) *Table {

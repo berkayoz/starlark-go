@@ -1019,3 +1019,31 @@ func TestCheckerLoadStatement(t *testing.T) {
 		y[0] = x
 	`)
 }
+
+func TestCheckerLoadConstructor(t *testing.T) {
+	h := newHarness(t)
+	var loads []string
+	h.loader = func(module string) (types.LoadableModule, error) {
+		loads = append(loads, module)
+		return loadedModule{
+			typedExports: typedExports{"Port": types.TypeT, "f": types.NewCallable(
+				[]string{"p"}, []types.Type{types.Int}, 0, 1, []bool{true}, nil, nil, types.Str)},
+			ctors: map[string]types.Constructor{"Port": types.WrapType("Port", types.Int)},
+		}, nil
+	}
+	// A loaded type constructor may be used as a type.
+	h.assertInvalid(":4:1: cannot assign type 'str' to 'p' of type 'int'", `
+		load("a", "Port")
+		load("b", "f")
+		p: Port = 80
+		p = "http"
+	`)
+	if got, want := strings.Join(loads, " "), "a b"; got != want {
+		t.Errorf("loader called for %q, want %q", got, want)
+	}
+	h.assertInvalid(":3:14: in call to 'f()', parameter 'p' got value of type 'str', want 'int'", `
+		load("a", "Port", "f")
+		def g(p: Port) -> str:
+		    return f("http")
+	`)
+}

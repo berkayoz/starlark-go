@@ -88,3 +88,12 @@ func (m typedExports) Exports() []string {
 }
 func (m typedExports) ExportType(name string) types.Type               { return m[name] }
 func (m typedExports) ExportConstructor(name string) types.Constructor { return nil }
+
+// loadedModule is a LoadableModule whose exports have the specified
+// types, some of which are type constructors.
+type loadedModule struct {
+	typedExports
+	ctors map[string]types.Constructor
+}
+
+func (m loadedModule) ExportConstructor(name string) types.Constructor { return m.ctors[name] }
