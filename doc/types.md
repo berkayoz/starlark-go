@@ -159,6 +159,12 @@ implementation (see `starlark/builtin_signatures.go`).
   dynamic checking. Application values may implement
   `starlark.TypedValue` to declare their type, and
   `starlark.TypeConstructorValue` to be usable within type expressions.
+- `starlark.NewTypedBuiltin(name, fn, t)` creates a built-in function
+  with the declared callable type `t`, which static checking uses for
+  calls to it (for example, when it is predeclared or loaded); methods
+  bound by `BindReceiver` keep the type. Calls to built-ins are not
+  checked dynamically. A built-in created by `NewBuiltin` has type
+  `Callable`.
 
 ## Differences from the Java implementation
 

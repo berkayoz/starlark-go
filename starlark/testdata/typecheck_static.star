@@ -213,3 +213,30 @@ def f(x: int) -> int:
 # UntypedApplicationValues
 # An application value that does not implement TypedValue has type Any.
 x: str = unannotated_value
+---
+# TypedBuiltin
+# A built-in created by NewTypedBuiltin has its declared type:
+# deploy(name: str, *, replicas: int = 1) -> str.
+x: str = deploy("web")
+y: str = deploy(name = "web", replicas = 3)
+z: int = deploy("web") ### `cannot assign type 'str' to 'z' of type 'int'`
+---
+deploy(1) ### `in call to 'deploy\(\)', parameter 'name' got value of type 'int', want 'str'`
+_: bool
+---
+deploy("web", replica = 3) ### `'deploy\(\)' got unexpected keyword argument: replica \(did you mean 'replicas'\?\)`
+_: bool
+---
+deploy("web", 3) ### `'deploy\(\)' accepts exactly 1 positional argument but got 2`
+_: bool
+---
+deploy() ### `'deploy\(\)' missing 1 required argument: name`
+_: bool
+---
+# A method bound by BindReceiver has the type of its built-in.
+x: str = typed_method_value.deploy("web")
+typed_method_value.deploy(replicas = "3") ### `parameter 'replicas' got value of type 'str', want 'int'`
+---
+# UntypedBuiltin
+# A built-in created by NewBuiltin has type Callable.
+x: int = untyped_builtin(1, 2, z = 3)

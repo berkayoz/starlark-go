@@ -81,6 +81,7 @@ import (
 
 	"go.starlark.net/internal/compile"
 	"go.starlark.net/syntax"
+	"go.starlark.net/types"
 )
 
 // Value is a value in the Starlark interpreter.
@@ -831,6 +832,11 @@ type Builtin struct {
 	name string
 	fn   func(thread *Thread, fn *Builtin, args Tuple, kwargs []Tuple) (Value, error)
 	recv Value // for bound methods (e.g. "".startswith)
+
+	// The declared static type (see NewTypedBuiltin), or nil.
+	// It is indirect so that a Builtin, which is allocated by each
+	// method access such as "".startswith, stays small.
+	typ *types.CallableType
 }
 
 func (b *Builtin) Name() string { return b.name }
@@ -862,6 +868,7 @@ func NewBuiltin(name string, fn func(thread *Thread, fn *Builtin, args Tuple, kw
 
 // BindReceiver returns a new Builtin value representing a method
 // closure, that is, a built-in function bound to a receiver value.
+// It has the same declared static type as b, if any (see [NewTypedBuiltin]).
 //
 // In the example below, the value of f is the string.index
 // built-in method bound to the receiver value "abc":
@@ -873,7 +880,7 @@ func NewBuiltin(name string, fn func(thread *Thread, fn *Builtin, args Tuple, kw
 //
 //	"abc".index("a")
 func (b *Builtin) BindReceiver(recv Value) *Builtin {
-	return &Builtin{name: b.name, fn: b.fn, recv: recv}
+	return &Builtin{name: b.name, fn: b.fn, recv: recv, typ: b.typ}
 }
 
 // A *Dict represents a Starlark dictionary.

@@ -261,3 +261,24 @@ func TestLoadableModule(t *testing.T) {
 		t.Errorf("ExportConstructor: wrong result")
 	}
 }
+
+// A typed built-in exported by a loaded module has its declared type.
+func TestLoadTypedBuiltin(t *testing.T) {
+	loader := func(module string) (types.LoadableModule, error) {
+		return LoadableModule(StringDict{"deploy": NewTypedBuiltin("deploy", deploy, deployType)}), nil
+	}
+	f, err := staticOpts().Parse("b.star", `
+load("k8s.star", "deploy")
+x: str = deploy("web")
+deploy("web", replica = 3)
+`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = FileProgramLoader(f, nil, loader)
+	got := strings.Join(staticTypeErrors(t, err), "\n")
+	want := "b.star:4:15: 'deploy()' got unexpected keyword argument: replica (did you mean 'replicas'?)"
+	if got != want {
+		t.Errorf("got errors:\n%s\nwant:\n%s", got, want)
+	}
+}

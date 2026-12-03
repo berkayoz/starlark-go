@@ -180,10 +180,7 @@ func starlarkType(x Value, depth int) types.Type {
 	case *Function:
 		return x.StarlarkType()
 	case *Builtin:
-		if t := builtinType(x); t != nil {
-			return t
-		}
-		return types.AnyCallable
+		return x.StarlarkType()
 	case TypedValue:
 		return x.StarlarkType()
 	}
@@ -325,6 +322,38 @@ func TypeContext() types.Context {
 func UniversalType(name string) types.Type {
 	builtinTypes.once.Do(initBuiltinTypes)
 	return builtinTypes.universe[name]
+}
+
+// NewTypedBuiltin is like [NewBuiltin], but the new built-in function
+// has the declared static type t, which is reported by its
+// StarlarkType method (and by [StarlarkType]). Static type checking
+// uses it to check calls to the function, for example when it is
+// predeclared, or loaded (see [LoadableModule]). Bound methods
+// derived from it by [Builtin.BindReceiver] have the same type.
+//
+// The type is not checked dynamically: the implementation of the
+// function must check its arguments as usual, for example using
+// [UnpackArgs], and should be consistent with t.
+func NewTypedBuiltin(name string, fn func(thread *Thread, fn *Builtin, args Tuple, kwargs []Tuple) (Value, error), t types.CallableType) *Builtin {
+	b := NewBuiltin(name, fn)
+	if t != nil {
+		b.typ = &t
+	}
+	return b
+}
+
+// StarlarkType returns the static type of the built-in function or
+// method: its declared type, if it was created by [NewTypedBuiltin];
+// or the type of a universal function or of a method of a built-in
+// type; or else Callable.
+func (b *Builtin) StarlarkType() types.Type {
+	if b.typ != nil {
+		return *b.typ
+	}
+	if t := builtinType(b); t != nil {
+		return t
+	}
+	return types.AnyCallable
 }
 
 // builtinType returns the type of a universal function or a built-in

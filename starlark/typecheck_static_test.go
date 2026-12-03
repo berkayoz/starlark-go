@@ -51,7 +51,28 @@ func staticPredeclared() StringDict {
 		"mutually_ref_a":                      &testTypedValue{"MutuallyReferentialTypeA", mutRefA_T},
 		"mutually_ref_b":                      &testTypedValue{"MutuallyReferentialTypeB", mutRefB_T},
 		"unannotated_value":                   testUntypedValue{},
+
+		// Built-in functions, with and without declared types.
+		"deploy":             NewTypedBuiltin("deploy", deploy, deployType),
+		"untyped_builtin":    NewBuiltin("untyped_builtin", deploy),
+		"typed_method_value": &testMethodValue{},
 	}
+}
+
+// deployType is the type of the built-in deploy:
+// (name: str, *, replicas: int = 1) -> str.
+var deployType = types.NewCallable(
+	[]string{"name", "replicas"}, []types.Type{types.Str, types.Int},
+	0, 1, []bool{true, false}, nil, nil, types.Str)
+
+// deploy is the implementation of the built-in deploy.
+func deploy(thread *Thread, b *Builtin, args Tuple, kwargs []Tuple) (Value, error) {
+	var name string
+	replicas := 1
+	if err := UnpackArgs(b.Name(), args, kwargs, "name", &name, "replicas?", &replicas); err != nil {
+		return nil, err
+	}
+	return String(fmt.Sprintf("%s x%d", name, replicas)), nil
 }
 
 // TestStaticTypeCheckFiles type-checks (but does not execute) each
@@ -284,3 +305,63 @@ func (testUntypedValue) Type() string          { return "unannotated" }
 func (testUntypedValue) Freeze()               {}
 func (testUntypedValue) Truth() Bool           { return True }
 func (testUntypedValue) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable") }
+
+// testMethodValue is an application value having a typed method, deploy.
+type testMethodValue struct{}
+
+var typedDeploy = NewTypedBuiltin("deploy", deploy, deployType)
+
+func (*testMethodValue) String() string        { return "<method value>" }
+func (*testMethodValue) Type() string          { return "method_value" }
+func (*testMethodValue) Freeze()               {}
+func (*testMethodValue) Truth() Bool           { return True }
+func (*testMethodValue) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable") }
+func (v *testMethodValue) AttrNames() []string { return []string{"deploy"} }
+func (v *testMethodValue) Attr(name string) (Value, error) {
+	if name == "deploy" {
+		return typedDeploy.BindReceiver(v), nil
+	}
+	return nil, nil
+}
+func (v *testMethodValue) StarlarkType() types.Type { return testMethodValueType }
+
+// testMethodValueType is the type of a testMethodValue.
+var testMethodValueType = &testObjType{name: "MethodValue", fields: func() map[string]types.Type {
+	return map[string]types.Type{"deploy": deployType}
+}}
+
+func TestTypedBuiltin(t *testing.T) {
+	b := NewTypedBuiltin("deploy", deploy, deployType)
+	if got := StarlarkType(b); got != deployType {
+		t.Errorf("type of typed built-in = %v, want %v", got, deployType)
+	}
+	if got := StarlarkType(b.BindReceiver(String("recv"))); got != deployType {
+		t.Errorf("type of bound typed built-in = %v, want %v", got, deployType)
+	}
+	for _, b := range []*Builtin{
+		NewBuiltin("f", deploy),
+		NewBuiltin("f", deploy).BindReceiver(String("recv")),
+		NewTypedBuiltin("f", deploy, nil),
+	} {
+		if got := StarlarkType(b); got != types.AnyCallable {
+			t.Errorf("type of %v = %v, want Callable", b, got)
+		}
+	}
+	// The universal functions and built-in methods keep their types.
+	if got, want := StarlarkType(Universe["len"]).String(), "<def (Collection[object] | str, /) -> int>"; got != want {
+		t.Errorf("type of len = %s, want %s", got, want)
+	}
+
+	// A typed built-in is called as usual,
+	// and its type is used by dynamic checks of values.
+	ev := newDynEval(t)
+	ev.globals["deploy"] = b
+	ev.exec(`x = deploy("web", replicas = 2)`)
+	if got, want := ev.globals["x"], String("web x2"); got != want {
+		t.Errorf("deploy() = %v, want %v", got, want)
+	}
+	ev.exec(`def call(f: Callable[[str], str]) -> str:`, `    return f("web")`, `x = call(deploy)`)
+	ev.assertExecThrows(
+		"in call to want_int_callback(), parameter 'f' got value of type '<def (name: str, *, replicas: [int]) -> str>', want 'Callable[[int], str]'",
+		`def want_int_callback(f: Callable[[int], str]):`, `    pass`, `want_int_callback(deploy)`)
+}
