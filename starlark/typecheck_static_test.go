@@ -56,6 +56,10 @@ func staticPredeclared() StringDict {
 		"deploy":             NewTypedBuiltin("deploy", deploy, deployType),
 		"untyped_builtin":    NewBuiltin("untyped_builtin", deploy),
 		"typed_method_value": &testMethodValue{},
+
+		// Values of application-defined collection types.
+		"k8s_obj": &testTypedValue{"Deployment", deploymentT},
+		"int_seq": &testTypedValue{"IntSeq", intSeqT},
 	}
 }
 
@@ -365,3 +369,30 @@ func TestTypedBuiltin(t *testing.T) {
 		"in call to want_int_callback(), parameter 'f' got value of type '<def (name: str, *, replicas: [int]) -> str>', want 'Callable[[int], str]'",
 		`def want_int_callback(f: Callable[[int], str]):`, `    pass`, `want_int_callback(deploy)`)
 }
+
+// testCollType is an application-defined type that is a collection
+// through its supertypes, and whose fields and constant keys are
+// the same.
+type testCollType struct {
+	testObjType
+	settable bool
+}
+
+func (t *testCollType) SetIndexable() bool { return t.settable }
+func (t *testCollType) IndexType(key string, ctx types.Context) (types.Type, bool) {
+	return t.Field(key, ctx), true
+}
+
+var (
+	// deploymentT is like a Kubernetes object: a Mapping[str, Any]
+	// with fields, which are also its known keys.
+	deploymentSpecT = types.Struct(map[string]types.Type{"replicas": types.Int})
+	deploymentT     = &testCollType{testObjType{
+		name: "Deployment",
+		fields: func() map[string]types.Type {
+			return map[string]types.Type{"kind": types.Str, "spec": deploymentSpecT}
+		},
+		supers: []types.Type{types.Mapping(types.Str, types.Any)},
+	}, true}
+	intSeqT = &testCollType{testObjType{name: "IntSeq", supers: []types.Type{types.Sequence(types.Int)}}, false}
+)

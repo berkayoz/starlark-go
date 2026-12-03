@@ -159,6 +159,23 @@ implementation (see `starlark/builtin_signatures.go`).
   dynamic checking. Application values may implement
   `starlark.TypedValue` to declare their type, and
   `starlark.TypeConstructorValue` to be usable within type expressions.
+- Application-defined types (which embed `types.Base`) customize their
+  behavior by implementing optional interfaces such as
+  `types.HasFields` and `types.HasSupertypes`. Such a type is callable
+  through its first callable supertype, and is a collection through
+  its first `Mapping[K, V]`, `Sequence[T]`, or `Collection[T]`
+  supertype (in depth-first order): it may then be indexed, iterated
+  over by `for` loops and comprehensions, sliced (if a `Sequence`),
+  unpacked by assignment, used as the right operand of `in` and
+  `not in`, and passed as `*args` (if a `Sequence`) or `**kwargs` (if
+  a `Mapping` with `str` keys), as that supertype permits. Its
+  assignability to collection types, as required by `len`, `sorted`,
+  `dict.update` and so on, also follows from its supertypes.
+  `x[k] = v` is permitted only if the type itself implements
+  `types.HasSetIndex`. A type implementing `types.HasConstIndex` gives
+  the type of `x["k"]` for each constant string key, like the fields of
+  a struct (for example, `obj["spec"]` may have the type of the field
+  `spec`); an unknown constant key is an error only if the type says so.
 - `starlark.NewTypedBuiltin(name, fn, t)` creates a built-in function
   with the declared callable type `t`, which static checking uses for
   calls to it (for example, when it is predeclared or loaded); methods
@@ -181,7 +198,8 @@ implementation (see `starlark/builtin_signatures.go`).
   performed.
 - Bazel-specific types (providers, `Label`, `select`, rule attributes)
   are absent; Go's `bytes` type and its methods are added.
-- Application-defined collection types cannot yet participate in the
-  collection subtyping rules.
+- Application-defined types may be collections, through their
+  `Mapping`, `Sequence`, or `Collection` supertypes, and may give
+  specific types to constant string keys (`types.HasConstIndex`).
 - Compiled programs containing application-defined types cannot be
   serialized by `Program.Write`.

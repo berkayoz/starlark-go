@@ -49,6 +49,34 @@ func collectionBinary(op syntax.Token, thisLeft bool) Type {
 	return nil
 }
 
+// asCollection returns the first collection type (list, dict, set,
+// tuple, Collection, Sequence, or Mapping) in the type hierarchy of t,
+// in depth-first order, or nil if there is none. It is t itself if t
+// is a collection type; for an application-defined type, it is the
+// first collection supertype, through which the type is used as a
+// collection (compare [AsCallable]).
+func asCollection(t Type, ctx Context) collectionLike {
+	if c, ok := t.(collectionLike); ok {
+		return c
+	}
+	for _, super := range Supertypes(t, ctx) {
+		if c := asCollection(super, ctx); c != nil {
+			return c
+		}
+	}
+	return nil
+}
+
+// collectionView returns the type through which a (non-union) value of
+// type t is used as a collection: its first collection supertype (see
+// asCollection), or else t itself.
+func collectionView(t Type, ctx Context) Type {
+	if c := asCollection(t, ctx); c != nil {
+		return c
+	}
+	return t
+}
+
 // IsCollection reports whether t may be used as a collection.
 func IsCollection(t Type, ctx Context) bool {
 	return AssignableFrom(Collection(Any), t, ctx)

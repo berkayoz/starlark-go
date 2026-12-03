@@ -6,7 +6,9 @@
 # line are matched together.
 # The error message includes the position, so a pattern beginning
 # ":COL: " also checks the column. A chunk containing "option:foo"
-# predeclares the types Foo and MutableFoo (see checkerUseFooModule).
+# predeclares the types Foo and MutableFoo (see checkerUseFooModule),
+# and one containing "option:collections" predeclares the
+# application-defined collection types of useCollectionsModule.
 
 # assignment_simple
 n: int = 123
@@ -1084,3 +1086,126 @@ def f(x: int | None, xs: list[int]) -> int:
         if x == None:
             return 0
     return x ### `:12: f\(\) declares return type 'int' but may return 'int \| None'`
+---
+# app_collection_index option:collections
+# An application-defined type is indexed through its first collection
+# supertype, and by constant string keys as it specifies (HasConstIndex).
+obj: Obj
+vals: Values
+seq: IntSeq
+bag: IntBag
+key: str
+
+kind: str = obj["kind"]
+replicas: int = obj["spec"].replicas
+replicas = obj.spec.replicas
+any_value: int = obj[key]  # a non-constant key has the Mapping value type
+obj["kidn"] ### `:4: 'obj' of type 'Obj' has no key "kidn"`
+obj[1] ### `'obj' of type 'Obj' requires key type 'str', but got 'int'`
+r: int = vals["replicas"]
+s: str = vals["name"]  # a non-strict type permits other constant keys
+s = vals[key]
+s = vals["replicas"] ### `cannot assign type 'int' to 's' of type 'str'`
+r = vals[key] ### `cannot assign type 'str' to 'r' of type 'int'`
+r = seq[0]
+s = seq[0] ### `cannot assign type 'int' to 's' of type 'str'`
+seq["a"] ### `'seq' of type 'IntSeq' must be indexed by an integer, but got 'str'`
+bag[0] ### `cannot index 'bag' of type 'IntBag'`
+---
+# app_collection_index_supertypes option:collections
+derived: Derived
+point: Point
+x: int = derived["anything"]  # through Obj, a Mapping[str, Any]
+x = point["x"]  # a constant key of a non-collection
+point["y"] ### `cannot index 'point' of type 'Point'`
+x = point.x
+---
+# app_collection_union option:collections
+seq_or_list: IntSeq | list[str]
+x: int | str = seq_or_list[0]
+y: int = seq_or_list[0] ### `cannot assign type 'int \| str' to 'y' of type 'int'`
+---
+# app_collection_set_index option:collections
+# x[k] = v requires that the type support item assignment (HasSetIndex).
+obj: Obj
+seq: IntSeq
+obj["kind"] = "Deployment"
+obj["kind"] = 1 ### `cannot assign type 'int' to 'obj\["kind"\]' of type 'str'`
+obj["kidn"] = "Deployment" ### `has no key "kidn"`
+obj["other"] = 1 ### `has no key "other"`
+seq[0] = 1 ### `seq of type 'IntSeq' does not support item assignment`
+---
+# app_collection_slice option:collections
+seq: IntSeq
+bag: IntBag
+s: Sequence[int] = seq[1:]
+l: list[int] = seq[1:] ### `cannot assign type 'Sequence\[int\]' to 'l' of type 'list\[int\]'`
+bag[1:] ### `invalid slice operand 'bag' of type 'IntBag', expected Sequence or str`
+---
+# app_collection_iteration option:collections
+obj: Obj
+seq: IntSeq
+bag: IntBag
+point: Point
+for k in obj:
+    s: str = k
+for n in seq:
+    i: int = n
+for n in bag:
+    s2: str = n ### `cannot assign type 'int' to 's2' of type 'str'`
+keys: list[str] = [k for k in obj]
+ints: list[int] = [n for n in bag]
+d: dict[str, int] = {k: n for k in obj for n in seq}
+strs: list[str] = [n for n in seq] ### `cannot assign type 'list\[int\]' to 'strs' of type 'list\[str\]'`
+for p in point: ### `'for' loop operand must be an iterable, got 'Point'`
+    pass
+---
+# app_collection_in option:collections
+obj: Obj
+bag: IntBag
+point: Point
+b: bool = "kind" in obj
+b = 1 not in bag
+b = 1 in point ### `operator 'in' cannot be applied to types 'int' and 'Point'`
+---
+# app_collection_unpack option:collections
+seq: IntSeq
+pair: Pair
+point: Point
+a, b = seq
+s: str = a ### `cannot assign type 'int' to 's' of type 'str'`
+n, s2 = pair
+i: int = n
+s3: str = s2
+x, y, z = pair ### `cannot assign type 'Pair' to '\(x, y, z\)'; want 3-element sequence`
+c, d = point ### `cannot assign non-iterable type 'Point' to '\(c, d\)'`
+---
+# app_collection_star_args option:collections
+obj: Obj
+vals: Values
+seq: IntSeq
+bag: IntBag
+def f(*args: int, **kwargs: str) -> None:
+    pass
+f(*seq)
+f(**vals)
+f(**obj)  # Mapping[str, Any]
+def g(**kwargs: int) -> None:
+    pass
+g(**vals) ### `values of argument after \*\* must be 'int', not 'str'`
+f(*bag) ### `argument after \* must be a sequence, not 'IntBag'`
+f(**seq) ### `argument after \*\* must be a dict with string keys, not 'IntSeq'`
+---
+# app_collection_assignable option:collections
+# Assignability to collection types follows from the supertypes.
+obj: Obj
+seq: IntSeq
+bag: IntBag
+m: Mapping[str, Any] = obj
+c: Collection[str] = obj
+s: Sequence[int] = seq
+c2: Collection[int] = seq
+c3: Collection[int] = bag
+st: struct[{"kind": str}] = obj
+s2: Sequence[int] = bag ### `cannot assign type 'IntBag' to 's2' of type 'Sequence\[int\]'`
+d: dict[str, Any] = obj ### `cannot assign type 'Obj' to 'd' of type 'dict\[str, Any\]'`

@@ -240,3 +240,38 @@ typed_method_value.deploy(replicas = "3") ### `parameter 'replicas' got value of
 # UntypedBuiltin
 # A built-in created by NewBuiltin has type Callable.
 x: int = untyped_builtin(1, 2, z = 3)
+---
+# ApplicationCollectionTypes
+# Values of application-defined types with collection supertypes may
+# be used as collections, including as arguments to built-in functions.
+# (k8s_obj is a Deployment, a Mapping[str, Any] with known keys;
+# int_seq is an IntSeq, a Sequence[int].)
+n: int = len(k8s_obj) + len(int_seq)
+keys: list[Any] = sorted(k8s_obj) + sorted(int_seq, reverse = True)
+l = list(int_seq)
+t = tuple(k8s_obj)
+s = set(int_seq)
+b: bool = any(int_seq) or all(k8s_obj)
+r = reversed(int_seq)
+d: dict[str, Any] = dict(k8s_obj)
+d.update(k8s_obj)
+d.update(**k8s_obj)
+m = max(*int_seq)
+kind: str = k8s_obj["kind"]
+replicas: int = k8s_obj["spec"].replicas + k8s_obj.spec.replicas
+k8s_obj["kind"] = "Deployment"
+for k in k8s_obj:
+    s1: str = k
+has_spec: bool = "spec" in k8s_obj
+first, second = int_seq
+---
+len(my_type_value) ### `in call to 'len\(\)', parameter 'x' got value of type 'MyType', want 'Collection\[object\] \| str'`
+_: bool
+---
+k8s_obj["spce"] ### `'k8s_obj' of type 'Deployment' has no key "spce"`
+_: bool
+---
+int_seq[0] = 1 ### `int_seq of type 'IntSeq' does not support item assignment`
+_: bool
+---
+x: str = int_seq[0] ### `cannot assign type 'int' to 'x' of type 'str'`

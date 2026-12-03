@@ -272,6 +272,22 @@ func intValue(e syntax.Expr) (int, bool) {
 	}
 }
 
+// stringValue returns the value of a string literal.
+func stringValue(e syntax.Expr) (string, bool) {
+	for {
+		switch x := e.(type) {
+		case *syntax.ParenExpr:
+			e = x.X
+			continue
+		case *syntax.Literal:
+			if x.Token == syntax.STRING {
+				return x.Value.(string), true
+			}
+		}
+		return "", false
+	}
+}
+
 // inferDotUnfolded infers the (unfolded) list of possible types of a
 // dot expression whose operand has type objType.
 //
@@ -321,7 +337,21 @@ func (c *checker) inferIndexUnfolded(index *syntax.IndexExpr, objType, keyType T
 			results = append(results, Any)
 			continue
 		}
-		switch t := t.(type) {
+		if h, ok := t.(HasConstIndex); ok {
+			// An application-defined type indexed by a constant string.
+			if key, ok := stringValue(index.Y); ok {
+				res, strict := h.IndexType(key, c.ctx)
+				if res != nil {
+					results = append(results, res)
+					continue
+				} else if strict {
+					c.errorf(index.Lbrack, "'%s' of type '%s' has no key %s",
+						exprString(index.X), objType, syntax.Quote(key, false))
+					return []Type{Any}
+				}
+			}
+		}
+		switch t := collectionView(t, c.ctx).(type) {
 		case *FixedTupleType:
 			c.errorIfKeyNotInt(index, t, keyType)
 			var res Type
@@ -412,7 +442,7 @@ func (c *checker) inferSlice(slice *syntax.SliceExpr) Type {
 			results = append(results, t)
 			continue
 		}
-		switch t := t.(type) {
+		switch t := collectionView(t, c.ctx).(type) {
 		case *FixedTupleType:
 			n := len(t.elems)
 			start, startOK := intValue(slice.Lo)
@@ -545,6 +575,12 @@ func (c *checker) inferBinary(xExpr syntax.Expr, x Type, op syntax.Token, pos sy
 					res = tupleRepetition(tuple, yExpr)
 				}
 			}
+			if res == nil && (op == syntax.IN || op == syntax.NOT_IN) {
+				// Membership in an application-defined collection.
+				if view := collectionView(ye, c.ctx); view != ye {
+					res = BinaryOp(xe, op, view)
+				}
+			}
 			if res == nil {
 				c.binaryOpError(x, op, pos, y, augmented, "")
 				return Any
@@ -620,7 +656,7 @@ func (c *checker) inferCall(call *syntax.CallExpr) Type {
 	}
 	if ca.varargs != nil {
 		t := c.infer(ca.varargs)
-		varargsElem = findSequenceElemType(t)
+		varargsElem = findSequenceElemType(t, c.ctx)
 		if varargsElem == nil {
 			c.errorf(syntax.Start(ca.varargs), "argument after * must be a sequence, not '%s'", t)
 			return Any
@@ -726,14 +762,14 @@ func indexOf(names []string, name string) int {
 
 // findSequenceElemType returns E for the smallest Sequence[E] that is
 // a supertype of t, or nil if there is none.
-func findSequenceElemType(t Type) Type {
+func findSequenceElemType(t Type, ctx Context) Type {
 	if t == Any {
 		return Any
 	}
 	var elems []Type
 	for _, u := range Unfold(t) {
 		// TODO(bazel#28037): check subtypes rather than relying on Go types.
-		e, ok := SequenceElemType(u)
+		e, ok := SequenceElemType(collectionView(u, ctx))
 		if !ok {
 			return nil
 		}
@@ -750,7 +786,7 @@ func findMappingValueType(t Type, ctx Context) Type {
 	}
 	var values []Type
 	for _, u := range Unfold(t) {
-		k, v, ok := MappingTypes(u)
+		k, v, ok := MappingTypes(collectionView(u, ctx))
 		if !ok || !AssignableFrom(Str, k, ctx) {
 			return nil
 		}
@@ -912,7 +948,7 @@ func (c *checker) checkForClause(vars, iterable syntax.Expr, what string) {
 			// TODO(bazel#28037): introduce an Iterable type, per the spec.
 			if t == Any {
 				elems = append(elems, Any)
-			} else if e, ok := ElemType(t); ok {
+			} else if e, ok := ElemType(collectionView(t, c.ctx)); ok {
 				elems = append(elems, e)
 			} else {
 				c.errorf(syntax.Start(iterable), "%s operand must be an iterable, got '%s'", what, iterType)
@@ -1016,7 +1052,11 @@ func (c *checker) assignSequence(lhs syntax.Expr, elems []syntax.Expr, rhs Type)
 	// tuple of unions; e.g. list[int] | tuple[str, bool] =>
 	// tuple[int | str, int | bool]. (Any tuples in the union must
 	// have the expected length.)
-	unfolded := Unfold(rhs)
+	// (An application-defined type is unpacked as its collection supertype.)
+	unfolded := slices.Clone(Unfold(rhs))
+	for i, t := range unfolded {
+		unfolded[i] = collectionView(t, c.ctx)
+	}
 	for _, t := range unfolded {
 		if tuple, ok := t.(*FixedTupleType); ok {
 			if len(elems) != len(tuple.elems) {

@@ -97,3 +97,67 @@ type loadedModule struct {
 }
 
 func (m loadedModule) ExportConstructor(name string) types.Constructor { return m.ctors[name] }
+
+// collType is an application-defined type whose collection behavior
+// comes from its supertypes. Its constant string keys and its fields
+// have the types given by fields (see types.HasConstIndex).
+type collType struct {
+	types.Base
+	name     string
+	fields   map[string]types.Type // types of fields and constant keys
+	strict   bool                  // unknown constant keys are errors
+	settable bool                  // supports x[k] = v
+	supers   []types.Type
+}
+
+func (t *collType) String() string                                  { return t.name }
+func (t *collType) Field(name string, ctx types.Context) types.Type { return t.fields[name] }
+func (t *collType) Supertypes(ctx types.Context) []types.Type       { return t.supers }
+func (t *collType) SetIndexable() bool                              { return t.settable }
+func (t *collType) IndexType(key string, ctx types.Context) (types.Type, bool) {
+	return t.fields[key], t.strict
+}
+
+// Application-defined collection types (see useCollectionsModule).
+var (
+	// Obj is like a Kubernetes object: a mapping from strings with
+	// fields, whose known keys (and fields) have specific types.
+	objSpecT = types.Struct(map[string]types.Type{"replicas": types.Int})
+	objT     = &collType{
+		name:     "Obj",
+		fields:   map[string]types.Type{"kind": types.Str, "spec": objSpecT},
+		strict:   true,
+		settable: true,
+		// The first collection supertype, Mapping, follows a struct supertype.
+		supers: []types.Type{
+			types.Struct(map[string]types.Type{"kind": types.Str, "spec": objSpecT}),
+			types.Mapping(types.Str, types.Any),
+		},
+	}
+	// Values is a mapping from strings to strings, except that its
+	// key "replicas" is an int. Other constant keys are permitted.
+	valuesT = &collType{
+		name:   "Values",
+		fields: map[string]types.Type{"replicas": types.Int},
+		supers: []types.Type{types.Mapping(types.Str, types.Str)},
+	}
+	// Derived has Obj as its supertype, and so is a Mapping[str, Any].
+	derivedT = &collType{name: "Derived", supers: []types.Type{objT}}
+	// IntSeq is an immutable sequence of ints.
+	intSeqT = &collType{name: "IntSeq", supers: []types.Type{types.Sequence(types.Int)}}
+	// IntBag is an unordered collection of ints, which cannot be indexed.
+	intBagT = &collType{name: "IntBag", supers: []types.Type{types.Collection(types.Int)}}
+	// Pair is a pair of an int and a str.
+	pairT = &collType{name: "Pair", supers: []types.Type{types.Tuple(types.Int, types.Str)}}
+	// Point has fields but is not a collection.
+	pointT = &collType{name: "Point", fields: map[string]types.Type{"x": types.Int}}
+)
+
+// useCollectionsModule predeclares the application-defined
+// collection types Obj, Values, Derived, IntSeq, IntBag, Pair, and Point.
+func useCollectionsModule(h *harness) {
+	h.module.predeclared = map[string]types.Constructor{"struct": types.StructConstructor}
+	for _, t := range []*collType{objT, valuesT, derivedT, intSeqT, intBagT, pairT, pointT} {
+		h.module.predeclared[t.name] = types.WrapType(t.name, t)
+	}
+}

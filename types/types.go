@@ -50,8 +50,20 @@ type Term interface {
 // Application-defined types must embed [Base], and may implement
 // any of the optional interfaces [HasSupertypes], [HasAssignableFrom],
 // [HasFields], [HasBinary], [HasComparable], [HasSetIndex],
-// [HasSetField], [HasLvalue], and [HasRvalue] to customize their
-// behavior.
+// [HasConstIndex], [HasSetField], [HasLvalue], and [HasRvalue] to
+// customize their behavior.
+//
+// An application-defined type is callable through its first callable
+// supertype (see [AsCallable]), and is a collection through its first
+// collection supertype, such as Mapping[K, V], Sequence[T], or
+// Collection[T]: it may be indexed, iterated over (by for loops and
+// comprehensions), sliced, unpacked by assignment, used as the right
+// operand of in and not in, and passed as *args or **kwargs as that
+// supertype permits. (Its assignability to collection types, as
+// required by built-in functions such as len and sorted, follows from
+// its supertypes too.) Whether x[k] = v is permitted is determined by
+// the type itself, by [HasSetIndex], and the type of x["k"] for a
+// constant string key may be customized by [HasConstIndex].
 type Type interface {
 	Term
 	aType()
@@ -139,6 +151,22 @@ type (
 	HasSetIndex interface {
 		Type
 		SetIndexable() bool
+	}
+
+	// HasConstIndex is implemented by application-defined types whose
+	// values may be indexed by constant string keys, x["k"], yielding
+	// a type that depends on the key, like the fields of a struct (or
+	// the elements of a fixed-length tuple, indexed by constant
+	// integers).
+	//
+	// IndexType returns the type of x[key], for x of this type and a
+	// string literal key. If the result is nil, the key is unknown:
+	// if strict, this is an error; otherwise x[key] is treated like
+	// an index by a non-constant string, whose type is determined by
+	// the type's collection supertype (such as Mapping[str, V]).
+	HasConstIndex interface {
+		Type
+		IndexType(key string, ctx Context) (t Type, strict bool)
 	}
 
 	// HasSetField is implemented by types supporting x.f = y.
