@@ -1,0 +1,1216 @@
+// Copyright 2026 The Bazel Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package types
+
+import (
+	"fmt"
+	"log"
+	"math"
+	"math/big"
+	"slices"
+	"strings"
+
+	"go.starlark.net/internal/spell"
+	"go.starlark.net/resolve"
+	"go.starlark.net/syntax"
+)
+
+// A checker validates that the expressions and statements of a file
+// respect the types of the symbols within them, as determined by the
+// tagger.
+//
+// In addition, it refines the types of lambda functions in the table
+// with a more precise result type, if possible, and records the
+// inferred types of untyped variables based on their first
+// assignment in typed code.
+//
+// Type annotations are not traversed by the checker.
+type checker struct {
+	table  *Table
+	module Module
+	ctx    Context
+
+	// stack of enclosing def statements (nil => toplevel);
+	// empty when inferring the type of a lone expression.
+	funcs []*funcState
+
+	// narrowings in effect at the current point (see narrow.go)
+	narrowings narrowings
+}
+
+type funcState struct {
+	fn      *resolve.Function // nil => toplevel
+	returns map[syntax.Stmt]bool
+	fails   map[syntax.Stmt]bool // statements calling never-returning functions such as fail()
+}
+
+func newFuncState(fn *resolve.Function) *funcState {
+	return &funcState{fn: fn, returns: make(map[syntax.Stmt]bool), fails: make(map[syntax.Stmt]bool)}
+}
+
+func (c *checker) errorf(pos syntax.Position, format string, args ...any) {
+	c.table.addError(pos, fmt.Sprintf(format, args...), false)
+}
+
+// Check statically checks the types of the specified file, which
+// must have been resolved and tagged (see [Tag]) without error.
+// Errors are recorded in the table; see [Table.Errors].
+func Check(file *syntax.File, table *Table, module Module) {
+	c := &checker{table: table, module: module, ctx: module.Context()}
+	c.funcs = []*funcState{newFuncState(nil)}
+	c.stmts(file.Stmts)
+}
+
+// InferType returns the inferred type of the expression, which must
+// have been resolved and tagged without error, or an error if it is
+// not well typed.
+func InferType(expr syntax.Expr, table *Table, module Module) (Type, error) {
+	c := &checker{table: table, module: module, ctx: module.Context()}
+	t := c.infer(expr)
+	return t, table.Err()
+}
+
+// usesTypeSyntax reports whether the current function uses type
+// syntax (or we are inferring the type of a lone expression).
+// If false, the current node must not be type-checked.
+func (c *checker) usesTypeSyntax() bool {
+	return len(c.funcs) == 0 || c.table.UsesTypeSyntax(c.funcs[len(c.funcs)-1].fn)
+}
+
+// typeOf returns the type of an identifier's symbol (Any if unknown).
+func (c *checker) typeOf(id *syntax.Ident) Type {
+	b := binding(id)
+	var t Type
+	switch b.Scope {
+	case resolve.Universal:
+		t = c.module.UniversalType(id.Name)
+	case resolve.Predeclared:
+		t = c.module.PredeclaredType(id.Name)
+	default:
+		if nt, ok := c.narrowings[canonical(b)]; ok {
+			return nt
+		}
+		t = c.table.BindingType(b)
+	}
+	if t == nil {
+		t = Any
+	}
+	return t
+}
+
+// infer infers the type of an expression from a bottom-up traversal,
+// using the types of identifiers' bindings recorded by the tagger.
+// It must not be called on type expressions.
+func (c *checker) infer(e syntax.Expr) Type {
+	switch e := e.(type) {
+	case *syntax.ParenExpr:
+		return c.infer(e.X)
+
+	case *syntax.Ident:
+		return c.typeOf(e)
+
+	case *syntax.Literal:
+		switch e.Token {
+		case syntax.STRING:
+			return Str
+		case syntax.BYTES:
+			return Bytes
+		case syntax.INT:
+			return Int
+		case syntax.FLOAT:
+			return Float
+		}
+
+	case *syntax.CastExpr:
+		c.infer(e.X) // only to check that the operand is well typed
+		return c.table.CastType(e)
+
+	case *syntax.DotExpr:
+		return Union(c.inferDotUnfolded(e, c.infer(e.X))...)
+
+	case *syntax.IndexExpr:
+		return Union(c.inferIndexUnfolded(e, c.infer(e.X), c.infer(e.Y))...)
+
+	case *syntax.SliceExpr:
+		return c.inferSlice(e)
+
+	case *syntax.LambdaExpr:
+		var result Type
+		c.unnarrowed(func() { result = c.infer(e.Body) })
+		fn := e.Function.(*resolve.Function)
+		orig := c.table.FuncType(fn)
+		if orig.ResultType() == result {
+			return orig
+		}
+		// Update the lambda's type with a more precise result type.
+		updated := orig.withResult(result)
+		c.table.funcTypes[fn] = updated
+		return updated
+
+	case *syntax.ListExpr:
+		elems := make([]Type, len(e.List))
+		for i, x := range e.List {
+			elems[i] = c.infer(x)
+		}
+		return ListRvalue(Union(elems...))
+
+	case *syntax.TupleExpr:
+		elems := make([]Type, len(e.List))
+		for i, x := range e.List {
+			elems[i] = c.infer(x)
+		}
+		return Tuple(elems...)
+
+	case *syntax.DictExpr:
+		var keys, values []Type
+		for _, entry := range e.List {
+			entry := entry.(*syntax.DictEntry)
+			keys = append(keys, c.infer(entry.Key))
+			values = append(values, c.infer(entry.Value))
+		}
+		return DictRvalue(Union(keys...), Union(values...))
+
+	case *syntax.CallExpr:
+		return c.inferCall(e)
+
+	case *syntax.CondExpr:
+		cond := c.infer(e.Cond)
+		var t, f Type
+		c.narrowed(c.facts(e.Cond, true), func() { t = c.infer(e.True) })
+		c.narrowed(c.facts(e.Cond, false), func() { f = c.infer(e.False) })
+		if cond == Never {
+			return Never
+		}
+		return Union(t, f)
+
+	case *syntax.BinaryExpr:
+		x := c.infer(e.X)
+		var y Type
+		switch e.Op {
+		case syntax.AND: // y is evaluated only if x is true
+			c.narrowed(c.facts(e.X, true), func() { y = c.infer(e.Y) })
+		case syntax.OR: // y is evaluated only if x is false
+			c.narrowed(c.facts(e.X, false), func() { y = c.infer(e.Y) })
+		default:
+			y = c.infer(e.Y)
+		}
+		return c.inferBinary(e.X, x, e.Op, e.OpPos, e.Y, y, false)
+
+	case *syntax.UnaryExpr:
+		x := c.infer(e.X)
+		if x == Never {
+			return Never
+		} else if e.Op == syntax.NOT {
+			// not x is always a bool (even for Any or unions).
+			return Bool
+		}
+		if x == Any ||
+			((e.Op == syntax.MINUS || e.Op == syntax.PLUS) && AssignableFrom(Numeric, x, c.ctx)) ||
+			(e.Op == syntax.TILDE && x == Int) {
+			// Unary operators other than not preserve the operand type.
+			return x
+		}
+		c.errorf(e.OpPos, "operator '%s' cannot be applied to type '%s'", e.Op, x)
+		return Any
+
+	case *syntax.Comprehension:
+		return c.inferComprehension(e)
+	}
+
+	if _, ok := e.(*syntax.IsInstanceExpr); ok {
+		// TODO(bazel#28037): support isinstance expressions.
+		// (Currently the resolver rejects them.)
+		c.errorf(syntax.Start(e), "isinstance() is not yet supported by the type checker")
+		return Any
+	}
+	// The resolver rejects all other expressions not handled above,
+	// such as type expressions used as values.
+	log.Panicf("%s: unexpected expression %T", syntax.Start(e), e)
+	panic("unreachable")
+}
+
+// intValue returns the value of an integer literal (or its negation)
+// if it fits in 32 bits.
+func intValue(e syntax.Expr) (int, bool) {
+	neg := false
+	for {
+		switch x := e.(type) {
+		case *syntax.ParenExpr:
+			e = x.X
+			continue
+		case *syntax.UnaryExpr:
+			if x.Op == syntax.MINUS {
+				if lit, ok := x.X.(*syntax.Literal); ok && lit.Token == syntax.INT {
+					neg = !neg
+					e = lit
+					continue
+				}
+			}
+			return 0, false
+		case *syntax.Literal:
+			if x.Token != syntax.INT {
+				return 0, false
+			}
+			var v int64
+			switch val := x.Value.(type) {
+			case int64:
+				v = val
+			case *big.Int:
+				return 0, false
+			}
+			if neg {
+				v = -v
+			}
+			if v < math.MinInt32 || v > math.MaxInt32 {
+				return 0, false
+			}
+			return int(v), true
+		}
+		return 0, false
+	}
+}
+
+// inferDotUnfolded infers the (unfolded) list of possible types of a
+// dot expression whose operand has type objType.
+//
+// For example, if field f has type int in T and str|bool in U, the
+// result for x.f where x: T|U is [int, str|bool].
+//
+// When a dot expression is used as a value, its type is the union of
+// the results. When it is the target of an assignment, the assigned
+// value must be assignable to each of them (their "meet").
+func (c *checker) inferDotUnfolded(dot *syntax.DotExpr, objType Type) []Type {
+	name := dot.Name.Name
+	if objType == Any {
+		return []Type{Any}
+	}
+	elems := Unfold(objType)
+	results := make([]Type, 0, len(elems))
+	for _, t := range elems {
+		ft := Field(t, name, c.ctx)
+		if ft == nil {
+			c.errorf(dot.Dot, "'%s' of type '%s' does not have field '%s'", exprString(dot.X), objType, name)
+			return []Type{Any}
+		}
+		results = append(results, ft)
+	}
+	return results
+}
+
+func (c *checker) errorIfKeyNotInt(index *syntax.IndexExpr, objType, keyType Type) {
+	if !AssignableFrom(Int, keyType, c.ctx) {
+		c.errorf(index.Lbrack, "'%s' of type '%s' must be indexed by an integer, but got '%s'",
+			exprString(index.X), objType, keyType)
+	}
+}
+
+// inferIndexUnfolded infers the (unfolded) list of possible types of
+// an index expression. See inferDotUnfolded.
+func (c *checker) inferIndexUnfolded(index *syntax.IndexExpr, objType, keyType Type) []Type {
+	if objType == Never {
+		return []Type{Never}
+	} else if objType == Any {
+		return []Type{Any}
+	}
+	elems := Unfold(objType)
+	results := make([]Type, 0, len(elems))
+	for _, t := range elems {
+		if t == Any {
+			results = append(results, Any)
+			continue
+		}
+		switch t := t.(type) {
+		case *FixedTupleType:
+			c.errorIfKeyNotInt(index, t, keyType)
+			var res Type
+			// Project out the specific element if the index is a constant.
+			if i, ok := intValue(index.Y); ok {
+				i0 := i
+				if i < 0 {
+					i += len(t.elems)
+				}
+				if 0 <= i && i < len(t.elems) {
+					res = t.elems[i]
+				} else {
+					c.errorf(index.Lbrack, "'%s' of type '%s' is indexed by integer %d, which is out-of-range",
+						exprString(index.X), objType, i0)
+					// Don't complain about uses of the result type.
+					return []Type{Any}
+				}
+			}
+			if res == nil {
+				res = t.Homogeneous().elem
+			}
+			results = append(results, res)
+			continue
+		case sequenceLike:
+			c.errorIfKeyNotInt(index, objType, keyType)
+			results = append(results, t.ElemType())
+			continue
+		case mappingLike:
+			if !AssignableFrom(t.KeyType(), keyType, c.ctx) {
+				c.errorf(index.Lbrack, "'%s' of type '%s' requires key type '%s', but got '%s'",
+					exprString(index.X), objType, t.KeyType(), keyType)
+			}
+			results = append(results, t.ValueType())
+			continue
+		}
+		if t == Str || t == Bytes {
+			c.errorIfKeyNotInt(index, objType, keyType)
+			if t == Bytes {
+				results = append(results, Int)
+			} else {
+				results = append(results, Str)
+			}
+			continue
+		}
+		c.errorf(index.Lbrack, "cannot index '%s' of type '%s'", exprString(index.X), objType)
+		return []Type{Any}
+	}
+	return results
+}
+
+func (c *checker) inferSlice(slice *syntax.SliceExpr) Type {
+	step, stepKnown := 1, true
+	if slice.Step != nil {
+		step, stepKnown = intValue(slice.Step)
+		if !stepKnown {
+			stepType := c.infer(slice.Step)
+			if !AssignableFrom(Int, stepType, c.ctx) {
+				c.errorf(syntax.Start(slice.Step), "got '%s' for slice step, want int", stepType)
+				return Any
+			}
+		} else if step == 0 {
+			c.errorf(syntax.Start(slice.Step), "slice step cannot be zero")
+			return Any
+		}
+	}
+	if slice.Lo != nil {
+		if t := c.infer(slice.Lo); !AssignableFrom(Int, t, c.ctx) {
+			c.errorf(syntax.Start(slice.Lo), "got '%s' for start index, want int", t)
+			return Any
+		}
+	}
+	if slice.Hi != nil {
+		if t := c.infer(slice.Hi); !AssignableFrom(Int, t, c.ctx) {
+			c.errorf(syntax.Start(slice.Hi), "got '%s' for stop index, want int", t)
+			return Any
+		}
+	}
+
+	objType := c.infer(slice.X)
+	if objType == Never {
+		return Never
+	} else if objType == Any {
+		return Any
+	}
+	var results []Type
+	for _, t := range Unfold(objType) {
+		if t == Any || t == Str || t == Bytes {
+			results = append(results, t)
+			continue
+		}
+		switch t := t.(type) {
+		case *FixedTupleType:
+			n := len(t.elems)
+			start, startOK := intValue(slice.Lo)
+			stop, stopOK := intValue(slice.Hi)
+			if stepKnown && (slice.Lo == nil || startOK) && (slice.Hi == nil || stopOK) {
+				var elems []Type
+				if step > 0 {
+					lo, hi := 0, n
+					if slice.Lo != nil {
+						lo = sliceBound(start, n)
+					}
+					if slice.Hi != nil {
+						hi = sliceBound(stop, n)
+					}
+					for i := lo; i < hi; i += step {
+						elems = append(elems, t.elems[i])
+					}
+				} else {
+					lo, hi := n-1, -1
+					if slice.Lo != nil {
+						lo = reverseSliceBound(start, n)
+					}
+					if slice.Hi != nil {
+						hi = reverseSliceBound(stop, n)
+					}
+					for i := lo; i > hi; i += step {
+						elems = append(elems, t.elems[i])
+					}
+				}
+				results = append(results, Tuple(elems...))
+			} else {
+				results = append(results, t.Homogeneous())
+			}
+			continue
+		case sequenceLike:
+			results = append(results, t)
+			continue
+		}
+		c.errorf(slice.Lbrack, "invalid slice operand '%s' of type '%s', expected Sequence or str",
+			exprString(slice.X), t)
+		results = append(results, Any)
+	}
+	return Union(results...)
+}
+
+// sliceBound clamps a slice index to [0, n].
+func sliceBound(i, n int) int {
+	if i < 0 {
+		i += n
+		if i < 0 {
+			i = 0
+		}
+	} else if i > n {
+		i = n
+	}
+	return i
+}
+
+// reverseSliceBound clamps a slice index for a negative step to [-1, n-1].
+func reverseSliceBound(i, n int) int {
+	if i < 0 {
+		i += n
+		if i < -1 {
+			i = -1
+		}
+	} else if i >= n {
+		i = n - 1
+	}
+	return i
+}
+
+func (c *checker) binaryOpError(x Type, op syntax.Token, pos syntax.Position, y Type, augmented bool, extra string) {
+	// TODO(bazel#28037): better error message if LHS and/or RHS are unions?
+	eq := ""
+	if augmented {
+		eq = "="
+	}
+	if extra != "" {
+		extra = ": " + extra
+	}
+	c.errorf(pos, "operator '%s%s' cannot be applied to types '%s' and '%s'%s", op, eq, x, y, extra)
+}
+
+func (c *checker) inferBinary(xExpr syntax.Expr, x Type, op syntax.Token, pos syntax.Position, yExpr syntax.Expr, y Type, augmented bool) Type {
+	// Unions never contain Never, so no need to unfold them.
+	isNever := x == Never || y == Never
+	switch op {
+	case syntax.EQL, syntax.NEQ:
+		if isNever {
+			return Never
+		}
+		return Bool
+
+	case syntax.AND, syntax.OR:
+		// The LHS is always evaluated, so if it is Never, so is the
+		// result. Otherwise the result is LHS | RHS; a Never RHS might
+		// not be evaluated due to short-circuiting, so we assume it isn't.
+		if x == Never {
+			return Never
+		}
+		return Union(x, y)
+
+	case syntax.LT, syntax.LE, syntax.GT, syntax.GE:
+		if Comparable(x, y, c.ctx) {
+			if isNever {
+				return Never
+			}
+			return Bool
+		}
+		c.binaryOpError(x, op, pos, y, augmented, "")
+		return Any
+	}
+
+	if isNever {
+		return Never
+	}
+	// The result is the union of the types for each combination of
+	// LHS and RHS union elements, each of which must be valid.
+	var results []Type
+	for _, xe := range Unfold(x) {
+		for _, ye := range Unfold(y) {
+			res := BinaryOp(xe, op, ye)
+			if res == nil && op == syntax.STAR {
+				// Tuple repetition is the only case that requires
+				// examination of the operand expressions.
+				// TODO(bazel#28037): use a constant int type instead.
+				if tuple, ok := ye.(TupleType); ok && AssignableFrom(Int, xe, c.ctx) {
+					res = tupleRepetition(tuple, xExpr)
+				} else if tuple, ok := xe.(TupleType); ok && AssignableFrom(Int, ye, c.ctx) {
+					res = tupleRepetition(tuple, yExpr)
+				}
+			}
+			if res == nil {
+				c.binaryOpError(x, op, pos, y, augmented, "")
+				return Any
+			}
+			results = append(results, res)
+		}
+	}
+	return Union(results...)
+}
+
+func tupleRepetition(tuple TupleType, times syntax.Expr) Type {
+	if n, ok := intValue(times); ok {
+		return tuple.Repeat(n)
+	}
+	return tuple.Homogeneous()
+}
+
+// callArgs classifies the arguments of a call.
+type callArgs struct {
+	args          []syntax.Expr // positional and named (excluding *args, **kwargs)
+	numPositional int
+	varargs       syntax.Expr // operand of *args, or nil
+	kwargs        syntax.Expr // operand of **kwargs, or nil
+}
+
+func classifyArgs(call *syntax.CallExpr) callArgs {
+	var res callArgs
+	for _, arg := range call.Args {
+		if unary, ok := arg.(*syntax.UnaryExpr); ok {
+			switch unary.Op {
+			case syntax.STAR:
+				res.varargs = unary.X
+				continue
+			case syntax.STARSTAR:
+				res.kwargs = unary.X
+				continue
+			}
+		}
+		if binary, ok := arg.(*syntax.BinaryExpr); !ok || binary.Op != syntax.EQ {
+			res.numPositional++
+		}
+		res.args = append(res.args, arg)
+	}
+	return res
+}
+
+// argValue returns the value of a (possibly named) argument.
+func argValue(arg syntax.Expr) syntax.Expr {
+	if binary, ok := arg.(*syntax.BinaryExpr); ok && binary.Op == syntax.EQ {
+		return binary.Y
+	}
+	return arg
+}
+
+// argName returns the name of a named argument.
+func argName(arg syntax.Expr) string {
+	return arg.(*syntax.BinaryExpr).X.(*syntax.Ident).Name
+}
+
+func (c *checker) inferCall(call *syntax.CallExpr) Type {
+	ca := classifyArgs(call)
+
+	// Check the shape of the call's *args and **kwargs.
+	// (This check is independent of the callee type.)
+	var kwargsValue, varargsElem Type
+	if ca.kwargs != nil {
+		t := c.infer(ca.kwargs)
+		kwargsValue = findMappingValueType(t, c.ctx)
+		if kwargsValue == nil {
+			c.errorf(syntax.Start(ca.kwargs), "argument after ** must be a dict with string keys, not '%s'", t)
+			return Any
+		}
+	}
+	if ca.varargs != nil {
+		t := c.infer(ca.varargs)
+		varargsElem = findSequenceElemType(t)
+		if varargsElem == nil {
+			c.errorf(syntax.Start(ca.varargs), "argument after * must be a sequence, not '%s'", t)
+			return Any
+		}
+	}
+
+	fnType := c.infer(call.Fn)
+	if fnType == Never {
+		return Never
+	}
+	if fnType == Any || fnType == AnyCallable {
+		return Any
+	}
+
+	argTypes := make([]Type, len(ca.args))
+	for i, arg := range ca.args {
+		argTypes[i] = c.infer(argValue(arg))
+	}
+
+	var results []Type
+	for _, fe := range Unfold(fnType) {
+		if fe == Any {
+			results = append(results, Any) // nothing to check
+			continue
+		}
+		callable := AsCallable(fe, c.ctx)
+		if callable == nil {
+			c.errorf(syntax.Start(call.Fn), "'%s' is not callable; got type '%s'", exprString(call.Fn), fnType)
+			return Any
+		}
+
+		// Indices of residual arguments.
+		var residualPositional, residualNamed []int
+		// Names of mandatory parameters having a corresponding argument.
+		var seenMandatory []string
+		names := callable.ParamNames()
+		for i, arg := range ca.args {
+			var paramIndex int
+			if i < ca.numPositional {
+				if i < callable.NumPositionalParams() {
+					paramIndex = i
+				} else {
+					residualPositional = append(residualPositional, i)
+					continue
+				}
+			} else {
+				paramIndex = indexOf(names, argName(arg))
+				if paramIndex < callable.NumPositionalOnlyParams() {
+					// Either no such param (-1), or it's positional-only.
+					residualNamed = append(residualNamed, i)
+					continue
+				}
+			}
+			// Check the argument against its parameter.
+			paramName := names[paramIndex]
+			paramType := callable.ParamType(paramIndex)
+			if callable.IsMandatory(paramIndex) {
+				seenMandatory = append(seenMandatory, paramName)
+			}
+			if !AssignableFrom(paramType, argTypes[i], c.ctx) {
+				desc := fmt.Sprintf("'%s'", paramName)
+				if _, ok := callable.(*SimpleCallableType); ok {
+					desc = fmt.Sprintf("#%d", paramIndex+1)
+				}
+				c.errorf(syntax.Start(arg), "in call to '%s()', parameter %s got value of type '%s', want '%s'",
+					exprString(call.Fn), desc, argTypes[i], paramType)
+				return Any
+			}
+		}
+		if !c.checkResidualPositional(residualPositional, call, &ca, callable, argTypes) ||
+			!c.checkResidualNamed(residualNamed, call, &ca, callable, argTypes) ||
+			!c.checkMissingMandatory(seenMandatory, ca.varargs != nil, ca.kwargs != nil, call, &ca, callable) {
+			return Any
+		}
+		// Like mypy, check that the call's *args/**kwargs elements are
+		// assignable to the callee's varargs/kwargs type. (This
+		// rejects some legitimate calls, such as f(**{"x": 1}) for
+		// def f(x: Any, **kwargs: str), but the caller may bypass the
+		// check using cast.) The check is skipped if the callee
+		// doesn't accept *args/**kwargs, because the call's
+		// *args/**kwargs may supply the remaining arguments, or be empty.
+		if ca.varargs != nil &&
+			!c.checkAssignable(callable.VarargsType(), varargsElem, call, ca.varargs, "elements of argument after *") {
+			return Any
+		}
+		if ca.kwargs != nil &&
+			!c.checkAssignable(callable.KwargsType(), kwargsValue, call, ca.kwargs, "values of argument after **") {
+			return Any
+		}
+		results = append(results, callable.ResultType())
+	}
+	return Union(results...)
+}
+
+func indexOf(names []string, name string) int {
+	for i, n := range names {
+		if n == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// findSequenceElemType returns E for the smallest Sequence[E] that is
+// a supertype of t, or nil if there is none.
+func findSequenceElemType(t Type) Type {
+	if t == Any {
+		return Any
+	}
+	var elems []Type
+	for _, u := range Unfold(t) {
+		// TODO(bazel#28037): check subtypes rather than relying on Go types.
+		e, ok := SequenceElemType(u)
+		if !ok {
+			return nil
+		}
+		elems = append(elems, e)
+	}
+	return Union(elems...)
+}
+
+// findMappingValueType returns V for the smallest Mapping[K, V] that
+// is a supertype of t and has K assignable to str, or nil if there is none.
+func findMappingValueType(t Type, ctx Context) Type {
+	if t == Any {
+		return Any
+	}
+	var values []Type
+	for _, u := range Unfold(t) {
+		k, v, ok := MappingTypes(u)
+		if !ok || !AssignableFrom(Str, k, ctx) {
+			return nil
+		}
+		values = append(values, v)
+	}
+	return Union(values...)
+}
+
+func (c *checker) checkResidualPositional(residual []int, call *syntax.CallExpr, ca *callArgs, callable CallableType, argTypes []Type) bool {
+	if len(residual) == 0 {
+		return true
+	}
+	if callable.VarargsType() == nil {
+		// The callee does not accept residual positional arguments.
+		c.errorf(syntax.Start(ca.args[callable.NumPositionalParams()]), "'%s()' %s but got %d",
+			exprString(call.Fn), describePositionals(callable), ca.numPositional)
+		return false
+	}
+	// Residual positional arguments go into the callee's *args.
+	for _, i := range residual {
+		if !c.checkAssignable(callable.VarargsType(), argTypes[i], call, ca.args[i], "residual positional arguments") {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *checker) checkResidualNamed(residual []int, call *syntax.CallExpr, ca *callArgs, callable CallableType, argTypes []Type) bool {
+	if len(residual) == 0 {
+		return true
+	}
+	if callable.KwargsType() == nil {
+		// The callee does not accept residual named arguments.
+		var names []string
+		for _, i := range residual {
+			names = append(names, argName(ca.args[i]))
+		}
+		// If there are several residual named arguments, it's likely
+		// due to calling the wrong function, so a spelling suggestion
+		// would not help.
+		hint := ""
+		if len(names) == 1 {
+			candidates := slices.Sorted(slices.Values(callable.ParamNames()[callable.NumPositionalOnlyParams():]))
+			if n := spell.Nearest(names[0], candidates); n != "" {
+				hint = fmt.Sprintf(" (did you mean '%s'?)", n)
+			}
+		}
+		c.errorf(syntax.Start(ca.args[residual[0]]), "'%s()' got unexpected keyword argument%s: %s%s",
+			exprString(call.Fn), plural(len(names)), strings.Join(names, ", "), hint)
+		return false
+	}
+	// Residual named arguments go into the callee's **kwargs.
+	for _, i := range residual {
+		if !c.checkAssignable(callable.KwargsType(), argTypes[i], call, ca.args[i], "residual keyword arguments") {
+			return false
+		}
+	}
+	return true
+}
+
+// checkMissingMandatory reports an error if some mandatory parameter
+// is neither explicitly supplied by the call nor potentially supplied
+// by its *args or **kwargs.
+func (c *checker) checkMissingMandatory(seen []string, hasVarargs, hasKwargs bool, call *syntax.CallExpr, ca *callArgs, callable CallableType) bool {
+	if len(seen) >= callable.NumMandatoryParams() {
+		return true
+	}
+	seenSet := make(map[string]bool)
+	for _, name := range seen {
+		seenSet[name] = true
+	}
+	// TODO(bazel#28037): report an error if no element of *args or
+	// **kwargs is assignable to a missing parameter's type.
+	var missing []string
+	for i, name := range callable.ParamNames() {
+		if !callable.IsMandatory(i) || seenSet[name] {
+			continue
+		}
+		if i < callable.NumPositionalOnlyParams() {
+			if !hasVarargs {
+				missing = append(missing, name)
+			}
+		} else if i < callable.NumPositionalParams() {
+			if !hasVarargs && !hasKwargs {
+				missing = append(missing, name)
+			}
+		} else if !hasKwargs {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) == 0 {
+		return true
+	}
+	if _, ok := callable.(*SimpleCallableType); ok {
+		c.errorf(call.Lparen, "'%s()' %s but got %d",
+			exprString(call.Fn), describePositionals(callable), ca.numPositional)
+	} else {
+		c.errorf(call.Lparen, "'%s()' missing %d required argument%s: %s",
+			exprString(call.Fn), len(missing), plural(len(missing)), strings.Join(missing, ", "))
+	}
+	return false
+}
+
+func describePositionals(callable CallableType) string {
+	n := callable.NumPositionalParams()
+	if callable.VarargsType() != nil {
+		return fmt.Sprintf("accepts %d or more positional argument%s", n, plural(n))
+	} else if n == 0 {
+		return "does not accept positional arguments"
+	}
+	quantifier := "exactly"
+	for i := 0; i < n; i++ {
+		if !callable.IsMandatory(i) {
+			quantifier = "no more than"
+			break
+		}
+	}
+	return fmt.Sprintf("accepts %s %d positional argument%s", quantifier, n, plural(n))
+}
+
+func (c *checker) checkAssignable(lhs, rhs Type, call *syntax.CallExpr, node syntax.Node, what string) bool {
+	if lhs != nil && rhs != nil && !AssignableFrom(lhs, rhs, c.ctx) {
+		c.errorf(syntax.Start(node), "in call to '%s()', %s must be '%s', not '%s'",
+			exprString(call.Fn), what, lhs, rhs)
+		return false
+	}
+	return true
+}
+
+func (c *checker) inferComprehension(comp *syntax.Comprehension) Type {
+	for _, clause := range comp.Clauses {
+		switch clause := clause.(type) {
+		case *syntax.ForClause:
+			c.checkForClause(clause.Vars, clause.X, "comprehension 'for' clause")
+		case *syntax.IfClause:
+			// Infer only to check. Every type has a truth value.
+			c.infer(clause.Cond)
+		}
+	}
+	if entry, ok := comp.Body.(*syntax.DictEntry); ok {
+		return Dict(c.infer(entry.Key), c.infer(entry.Value))
+	}
+	return List(c.infer(comp.Body))
+}
+
+// checkForClause checks the vars and the iterable of a for loop or
+// comprehension clause, and assigns the vars.
+func (c *checker) checkForClause(vars, iterable syntax.Expr, what string) {
+	iterType := c.infer(iterable)
+	var varsType Type // the type of the value assigned to vars
+	switch iterType {
+	case Never:
+		varsType = Never
+	case Any:
+		varsType = Any
+	default:
+		var elems []Type
+		for _, t := range Unfold(iterType) {
+			// TODO(bazel#28037): introduce an Iterable type, per the spec.
+			if t == Any {
+				elems = append(elems, Any)
+			} else if e, ok := ElemType(t); ok {
+				elems = append(elems, e)
+			} else {
+				c.errorf(syntax.Start(iterable), "%s operand must be an iterable, got '%s'", what, iterType)
+			}
+		}
+		varsType = Union(elems...)
+	}
+	c.assign(vars, varsType)
+}
+
+// assign checks the assignment of a value of type rhs to the target lhs.
+//
+// It records the inferred types of untyped variables, based on their
+// first assignment in typed code.
+//
+// The LHS is decomposed syntactically, whereas the RHS has already
+// been reduced to a type. This allows (x, y) = [1, 2] to succeed even
+// though a list is not assignable to a tuple type.
+func (c *checker) assign(lhs syntax.Expr, rhs Type) {
+	switch l := lhs.(type) {
+	case *syntax.ParenExpr:
+		c.assign(l.X, rhs)
+		return
+	case *syntax.TupleExpr:
+		c.assignSequence(lhs, l.List, rhs)
+		return
+	case *syntax.ListExpr:
+		c.assignSequence(lhs, l.List, rhs)
+		return
+	}
+
+	meet := c.inferTarget(lhs)
+	for _, t := range meet {
+		if !AssignableFrom(t, rhs, c.ctx) {
+			c.errorf(syntax.Start(lhs), "cannot assign type '%s' to %s", rhs, formatMeet(lhs, meet))
+			break
+		}
+	}
+
+	if id, ok := lhs.(*syntax.Ident); ok && c.table.BindingType(binding(id)) == nil {
+		// Infer the type of an untyped variable from its first assignment.
+		c.table.bindingTypes[canonical(binding(id))] = Lvalue(rhs)
+	}
+}
+
+func formatMeet(e syntax.Expr, types []Type) string {
+	if len(types) == 1 {
+		return fmt.Sprintf("'%s' of type '%s'", exprString(e), types[0])
+	}
+	quoted := make([]string, len(types))
+	for i, t := range types {
+		quoted[i] = fmt.Sprintf("'%s'", t)
+	}
+	return fmt.Sprintf("'%s' which expects a value satisfying all of the %d types [%s]",
+		exprString(e), len(types), strings.Join(quoted, ", "))
+}
+
+// inferTarget checks that e may be the target of a non-sequence
+// assignment (or augmented assignment), and returns the unfolded
+// list of types that the assigned value must satisfy (their "meet").
+//
+// If the target is an index or dot expression whose operand has a
+// union type, each possible type must be satisfied. This
+// distinguishes the valid x[0] = 1 for x: list[int|str] (a single
+// type, int|str) from the invalid y[0] = 1 for y: list[int] |
+// list[str] (two types, int and str, the latter not satisfied by 1).
+func (c *checker) inferTarget(e syntax.Expr) []Type {
+	switch e := e.(type) {
+	case *syntax.IndexExpr:
+		obj := c.infer(e.X)
+		key := c.infer(e.Y)
+		if !SetIndexable(obj) {
+			c.errorf(syntax.Start(e), "%s of type '%s' does not support item assignment", exprString(e.X), obj)
+		}
+		return c.inferIndexUnfolded(e, obj, key)
+	case *syntax.DotExpr:
+		obj := c.infer(e.X)
+		if !SetFieldable(obj) {
+			c.errorf(syntax.Start(e), "%s of type '%s' does not support field assignment", exprString(e.X), obj)
+		}
+		return c.inferDotUnfolded(e, obj)
+	case *syntax.Ident:
+		return []Type{c.infer(e)}
+	case *syntax.ParenExpr:
+		return c.inferTarget(e.X)
+	}
+	t := c.infer(e)
+	c.errorf(syntax.Start(e), "%s of type '%s' is not a valid target for assignment", exprString(e), t)
+	return []Type{Any}
+}
+
+func (c *checker) assignSequence(lhs syntax.Expr, elems []syntax.Expr, rhs Type) {
+	if rhs == Any {
+		for _, elem := range elems {
+			c.assign(elem, Any)
+		}
+		return
+	}
+
+	// Transform what may be a union of iterables into a fixed-length
+	// tuple of unions; e.g. list[int] | tuple[str, bool] =>
+	// tuple[int | str, int | bool]. (Any tuples in the union must
+	// have the expected length.)
+	unfolded := Unfold(rhs)
+	for _, t := range unfolded {
+		if tuple, ok := t.(*FixedTupleType); ok {
+			if len(elems) != len(tuple.elems) {
+				c.errorf(syntax.Start(lhs), "cannot assign type '%s' to '%s'; want %d-element sequence",
+					rhs, exprString(lhs), len(elems))
+				return
+			}
+		} else if !IsCollection(rhs, c.ctx) {
+			// TODO(bazel#28043): check for an Iterable type instead.
+			c.errorf(syntax.Start(lhs), "cannot assign non-iterable type '%s' to '%s'", rhs, exprString(lhs))
+			return
+		}
+	}
+	for i, elem := range elems {
+		var types []Type
+		for _, t := range unfolded {
+			if tuple, ok := t.(*FixedTupleType); ok {
+				types = append(types, tuple.elems[i])
+			} else if e, ok := ElemType(t); ok {
+				types = append(types, e)
+			} else if t == Any {
+				types = append(types, Any)
+			}
+		}
+		c.assign(elem, Union(types...))
+	}
+}
+
+func (c *checker) stmts(stmts []syntax.Stmt) {
+	saved := c.narrowings // narrowings within the block end with it
+	for _, stmt := range stmts {
+		c.forgetAssigned(stmt)
+		c.stmt(stmt)
+		if stmt, ok := stmt.(*syntax.IfStmt); ok {
+			c.narrowAfterIf(stmt)
+		}
+	}
+	c.narrowings = saved
+}
+
+func (c *checker) stmt(stmt syntax.Stmt) {
+	switch stmt := stmt.(type) {
+	case *syntax.AssignStmt:
+		if !c.usesTypeSyntax() {
+			return
+		}
+		if stmt.Op != syntax.EQ {
+			// augmented assignment
+			op := stmt.Op - syntax.PLUS_EQ + syntax.PLUS // e.g. += => +
+			meet := c.inferTarget(stmt.LHS)
+			rhs := c.infer(stmt.RHS)
+			for _, lhsType := range meet {
+				// TODO(bazel b/141263526): if list += sequence is
+				// supported, special-case it here (since list + tuple
+				// is an error).
+				res := c.inferBinary(stmt.LHS, lhsType, op, stmt.OpPos, stmt.RHS, rhs, true)
+				if !AssignableFrom(lhsType, res, c.ctx) {
+					c.binaryOpError(lhsType, op, stmt.OpPos, rhs, true,
+						fmt.Sprintf("cannot update %s with a result value of type '%s'", formatMeet(stmt.LHS, meet), res))
+				}
+			}
+		} else {
+			c.assign(stmt.LHS, c.infer(stmt.RHS))
+		}
+
+	case *syntax.ForStmt:
+		if c.usesTypeSyntax() {
+			c.checkForClause(stmt.Vars, stmt.X, "'for' loop")
+		}
+		// Visit the body even in untyped code;
+		// it may contain nested typed def statements.
+		c.stmts(stmt.Body)
+
+	case *syntax.WhileStmt:
+		if c.usesTypeSyntax() {
+			c.infer(stmt.Cond)
+		}
+		c.narrowed(c.facts(stmt.Cond, true), func() { c.stmts(stmt.Body) })
+
+	case *syntax.DefStmt:
+		c.def(stmt)
+
+	case *syntax.IfStmt:
+		if c.usesTypeSyntax() {
+			c.infer(stmt.Cond)
+		}
+		// Visit the branches even in untyped code;
+		// they may contain nested typed def statements.
+		c.narrowed(c.facts(stmt.Cond, true), func() { c.stmts(stmt.True) })
+		c.narrowed(c.facts(stmt.Cond, false), func() { c.stmts(stmt.False) })
+
+	case *syntax.ExprStmt:
+		if !c.usesTypeSyntax() {
+			return
+		}
+		// Never indicates an expression with an unreachable value,
+		// most commonly a call to fail().
+		if c.infer(stmt.X) == Never && len(c.funcs) > 0 {
+			c.funcs[len(c.funcs)-1].fails[stmt] = true
+		}
+
+	case *syntax.ReturnStmt:
+		if !c.usesTypeSyntax() {
+			return
+		}
+		result := None
+		if stmt.Result != nil {
+			result = c.infer(stmt.Result)
+		}
+		f := c.funcs[len(c.funcs)-1]
+		want := c.table.resultType(f.fn)
+		if !AssignableFrom(want, result, c.ctx) {
+			pos := stmt.Return
+			if stmt.Result != nil {
+				pos = syntax.Start(stmt.Result)
+			}
+			c.errorf(pos, "%s() declares return type '%s' but may return '%s'",
+				f.fn.Name, want, result)
+		}
+		f.returns[stmt] = true
+
+	case *syntax.LoadStmt, *syntax.TypeAliasStmt, *syntax.VarStmt, *syntax.BranchStmt:
+		// Don't descend into children.
+	}
+}
+
+func (c *checker) def(def *syntax.DefStmt) {
+	fn := def.Function.(*resolve.Function)
+	state := newFuncState(fn)
+	c.funcs = append(c.funcs, state)
+	var callable *GeneralCallable
+	if c.table.UsesTypeSyntax(fn) {
+		callable = c.table.FuncType(fn)
+		// Check default values. Parameter indices of the def and the
+		// callable differ: def f(a: T, *, b: U) has 3 parameters but
+		// only 2 non-residual parameter types.
+		j := 0
+		for _, param := range def.Params {
+			switch param := param.(type) {
+			case *syntax.Ident:
+				j++
+			case *syntax.BinaryExpr:
+				t := c.infer(param.Y)
+				if want := callable.ParamType(j); !AssignableFrom(want, t, c.ctx) {
+					c.errorf(syntax.Start(param.Y), "%s(): parameter '%s' has default value of type '%s', declares '%s'",
+						def.Name.Name, param.X.(*syntax.Ident).Name, t, want)
+				}
+				j++
+			}
+		}
+	}
+
+	// Visit the body even in untyped code; it may contain nested typed
+	// def statements. This populates the returns and fails sets.
+	// Narrowings do not apply within the body, which runs later.
+	c.unnarrowed(func() { c.stmts(def.Body) })
+	c.funcs = c.funcs[:len(c.funcs)-1]
+
+	if callable != nil {
+		if implicit := implicitNoneReturn(def.Body, state); implicit != nil &&
+			!AssignableFrom(callable.ResultType(), None, c.ctx) {
+			c.errorf(syntax.Start(implicit),
+				"%s() declares return type '%s' but may return 'None' implicitly by returning to the caller without executing a 'return' statement",
+				def.Name.Name, callable.ResultType())
+		}
+	}
+}
+
+// implicitNoneReturn heuristically determines whether a function
+// body ends with an implicit None return, that is, a statement other
+// than return or a call to fail(); if so, it returns the statement
+// after which the implicit return occurs. It recurses into if
+// statements, but does not detect unreachable code, so
+//
+//	def f() -> int:
+//	    return 1
+//	    pass
+//
+// is reported as implicitly returning None after the pass.
+func implicitNoneReturn(body []syntax.Stmt, state *funcState) syntax.Stmt {
+	last := body[len(body)-1]
+	if state.returns[last] || state.fails[last] {
+		return nil
+	}
+	if ifStmt, ok := last.(*syntax.IfStmt); ok {
+		// An if statement has an explicit return if it has both
+		// branches and both end with an explicit return.
+		if len(ifStmt.False) == 0 {
+			return ifStmt
+		}
+		if s := implicitNoneReturn(ifStmt.True, state); s != nil {
+			return s
+		}
+		return implicitNoneReturn(ifStmt.False, state)
+	}
+	return last
+}

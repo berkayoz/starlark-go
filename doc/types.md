@@ -1,0 +1,146 @@
+# Starlark type annotations (experimental)
+
+This document describes the experimental type system of the Go
+implementation of Starlark. It follows the experimental type system
+of the Bazel (Java) implementation
+([bazelbuild/bazel#27370](https://github.com/bazelbuild/bazel/issues/27370)),
+which is itself a work in progress and not yet part of the
+[Starlark specification](spec.md).
+
+**The language and the Go API described here are unstable and may
+change incompatibly.**
+
+## Enabling
+
+The features are controlled by fields of `syntax.FileOptions`
+(command-line flags of `cmd/starlark` in parentheses):
+
+| Option                 | Flag            | Effect |
+|------------------------|-----------------|--------|
+| `TypeSyntax`           | `-types`        | Accept the type syntax. Without type checking, annotations are parsed but otherwise ignored. |
+| `StaticTypeCheck`      | `-statictypes`  | Check types statically, before execution. |
+| `DynamicTypeCheck`     | `-dynamictypes` | Check the arguments, default values, and results of calls to annotated functions at run time. |
+| `TolerateInvalidTypes` |                 | Accept any expression as a type annotation (for forward compatibility); ignored if types are checked. |
+
+Either form of checking requires `TypeSyntax`. Unlike in Bazel, where
+type syntax and static checking are now on by default, all of these
+options are off by default.
+
+## Syntax
+
+```python
+def f(x: int, y: list[str] = [], *args: int, **kwargs: bool) -> str | None:
+    ...
+
+def first[T](x: list[T]) -> T:   # type parameters (parsed, not yet resolved)
+    ...
+
+n: int = 1           # annotated assignment
+m: dict[str, int]    # declaration without a value
+
+type IntList = list[int]                    # type alias
+type Pair[K, V] = tuple[K, V]               # generic type alias
+
+y = cast(list[int], x)   # static assertion; dynamically, just x
+```
+
+- A type expression is a name, a union `A | B`, or an application
+  `C[args...]`, whose arguments may be types, lists of types
+  (`Callable[[int], str]`), dicts of types (`struct[{"x": int}]`),
+  `()` (`tuple[()]`), string literals, or `...` (`tuple[int, ...]`).
+- Lambda parameters cannot be annotated.
+- `type` is a soft keyword (it may still be used as an identifier).
+  `cast` and `isinstance` are keywords when type syntax is enabled.
+- `isinstance(x, T)` is parsed but rejected by the resolver
+  ("not yet supported"), as in Bazel.
+- Type alias statements are allowed only at top level. When types are
+  checked, a type alias binds its name to a `Type` value at run time.
+
+See `syntax/grammar.txt` for the grammar.
+
+## Types
+
+| Type | Meaning |
+|------|---------|
+| `Any` | The dynamic type: compatible with every type (gradual typing). |
+| `object` | The top type: admits all values, supports only universal operations. |
+| `Never` | The bottom type: the type of `fail(...)`, which never returns. |
+| `None`, `bool`, `int`, `float`, `str`, `bytes` | Primitive types (`bytes` is Go-specific). |
+| `list[T]`, `dict[K, V]`, `set[T]` | Mutable collections: invariant in their type arguments. |
+| `tuple[A, B]`, `tuple[()]`, `tuple[T, ...]` | Fixed-length and homogeneous tuples: covariant. |
+| `Collection[T]`, `Sequence[T]`, `Mapping[K, V]` | Read-only views: covariant (`Mapping` is invariant in `K`). |
+| `Callable`, `Callable[[A, B], R]`, `Callable[..., R]` | Callables. |
+| `struct[{"f": T}]`, `struct[{"f": T}, ...]`, `struct` | Total and partial struct types (structural). `struct` is not predeclared; applications provide it (see `types.StructConstructor`). |
+| `Type` | The type of a reified type, such as a type alias. |
+
+A bare constructor name means its most permissive application: `list`
+means `list[Any]`, `tuple` means `tuple[Any, ...]`.
+
+Literals and other new, unaliased values have *rvalue* types that are
+covariant, so `x: list[int | str] = [1, 2]` is allowed although
+`list[int]` is not assignable to `list[int | str]`.
+
+## Static checking
+
+Static checking applies only to *typed code*: functions whose
+signature or body uses type syntax, and the top level of a file that
+uses type syntax anywhere. The types of unannotated variables in typed
+code are inferred from their first assignment. The checker reports,
+for example, incompatible assignments, bad call arguments, missing
+required arguments, invalid operators, unknown fields, out-of-range
+constant tuple indices, and functions that may implicitly return
+`None` despite a declared result type.
+
+A comparison with `None` narrows the type of a variable where its
+outcome is known, so that `None` need not be handled twice:
+
+```python
+def f(x: int | None) -> int:
+    if x == None:
+        fail("no x")
+    return x            # x: int
+```
+
+This applies within the branches of an `if` statement or conditional
+expression, within the body of a `while` loop, in the right operand
+of `and` and `or`, and after an `if` statement one of whose branches
+ends with `return`, `break`, `continue`, or a call to `fail`. A
+narrowing ends at the first statement that may assign the variable,
+and does not extend into nested functions or lambdas.
+
+In a REPL session, the globals defined by previous inputs have the
+types of their current values.
+
+The static types of built-in functions and of the methods of the
+built-in types are derived from the annotations of the Java
+implementation (see `starlark/builtin_signatures.go`).
+
+## Go API
+
+- Package `go.starlark.net/types`: the type model (`types.Type`,
+  `types.AssignableFrom`, `types.Union`, ...), the tagger (`types.Tag`)
+  that evaluates annotations into a `types.Table`, and the checker
+  (`types.Check`, `types.InferType`).
+- `starlark.ExecFileOptions` and `starlark.FileProgramEnv` perform
+  tagging and checking when the options require them. (`FileProgram`
+  does not know the predeclared values, so predeclared names have type
+  `Any` and cannot be used as types.)
+- `starlark.StarlarkType(v)` returns the type of a value, as used by
+  dynamic checking. Application values may implement
+  `starlark.TypedValue` to declare their type, and
+  `starlark.TypeConstructorValue` to be usable within type expressions.
+
+## Differences from the Java implementation
+
+- All options are off by default.
+- Comparisons with `None` narrow the types of variables (see above).
+- The types of `load`ed symbols are not available, because Go loads
+  modules at run time, after compilation: loaded symbols are untyped.
+- Type checking of expressions evaluated by `EvalExprOptions` is not
+  performed.
+- Bazel-specific types (providers, `Label`, `select`, rule attributes)
+  are absent; Go's `bytes` type and its methods are added.
+- Application-defined collection types cannot yet participate in the
+  collection subtyping rules.
+- Compiled programs containing application-defined types cannot be
+  serialized by `Program.Write`.

@@ -4352,3 +4352,4 @@ See [Starlark spec issue 20](https://github.com/bazelbuild/starlark/issues/20).
 * `assert` is a valid identifier.
 * `if`, `for`, and `while` are permitted at top level (option: `-globalreassign`).
 * top-level rebindings are permitted (option: `-globalreassign`).
+* Experimental type annotations, following Bazel's experimental type system, are supported (options: `-types`, `-statictypes`, `-dynamictypes`); see [types.md](types.md).

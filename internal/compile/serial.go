@@ -90,12 +90,15 @@ import (
 	"unsafe"
 
 	"go.starlark.net/syntax"
+	"go.starlark.net/types"
 )
 
 const magic = "!sky"
 
 // Encode encodes a compiled Starlark program.
-func (prog *Program) Encode() []byte {
+// It fails if the program contains application-defined types,
+// which cannot be encoded.
+func (prog *Program) Encode() (_ []byte, err error) {
 	var e encoder
 	e.p = append(e.p, magic...)
 	e.p = append(e.p, "????"...) // string data offset; filled in later
@@ -124,20 +127,32 @@ func (prog *Program) Encode() []byte {
 		case *big.Int:
 			e.int(4)
 			e.string(c.Text(10))
+		case types.Constructor:
+			data, err := types.EncodeConstructor(c)
+			if err != nil {
+				return nil, err
+			}
+			e.int(5)
+			e.bytes(data)
 		}
 	}
 	e.bindings(prog.Globals)
-	e.function(prog.Toplevel)
+	if err := e.function(prog.Toplevel); err != nil {
+		return nil, err
+	}
 	e.int(len(prog.Functions))
 	for _, fn := range prog.Functions {
-		e.function(fn)
+		if err := e.function(fn); err != nil {
+			return nil, err
+		}
 	}
 	e.int(b2i(prog.Recursion))
+	e.int(b2i(prog.DynamicTypeCheck))
 
 	// Patch in the offset of the string data section.
 	binary.LittleEndian.PutUint32(e.p[4:8], uint32(len(e.p)))
 
-	return append(e.p, e.s...)
+	return append(e.p, e.s...), nil
 }
 
 type encoder struct {
@@ -183,7 +198,7 @@ func (e *encoder) bindings(binds []Binding) {
 	}
 }
 
-func (e *encoder) function(fn *Funcode) {
+func (e *encoder) function(fn *Funcode) error {
 	e.binding(Binding{fn.Name, fn.Pos})
 	e.string(fn.Doc)
 	e.bytes(fn.Code)
@@ -202,6 +217,17 @@ func (e *encoder) function(fn *Funcode) {
 	e.int(fn.NumKwonlyParams)
 	e.int(b2i(fn.HasVarargs))
 	e.int(b2i(fn.HasKwargs))
+	if fn.Type != nil {
+		data, err := types.EncodeType(fn.Type)
+		if err != nil {
+			return err
+		}
+		e.int(1)
+		e.bytes(data)
+	} else {
+		e.int(0)
+	}
+	return nil
 }
 
 func b2i(b bool) int {
@@ -263,6 +289,12 @@ func DecodeProgram(data []byte) (_ *Program, err error) {
 			c = math.Float64frombits(d.uint64())
 		case 4:
 			c, _ = new(big.Int).SetString(d.string(), 10)
+		case 5:
+			ctor, err := types.DecodeConstructor(d.bytes())
+			if err != nil {
+				return nil, err
+			}
+			c = ctor
 		}
 		constants[i] = c
 	}
@@ -274,15 +306,17 @@ func DecodeProgram(data []byte) (_ *Program, err error) {
 		funcs[i] = d.function()
 	}
 	recursion := d.int() != 0
+	dynamicTypeCheck := d.int() != 0
 
 	prog := &Program{
-		Loads:     loads,
-		Names:     names,
-		Constants: constants,
-		Globals:   globals,
-		Functions: funcs,
-		Toplevel:  toplevel,
-		Recursion: recursion,
+		Loads:            loads,
+		Names:            names,
+		Constants:        constants,
+		Globals:          globals,
+		Functions:        funcs,
+		Toplevel:         toplevel,
+		Recursion:        recursion,
+		DynamicTypeCheck: dynamicTypeCheck,
 	}
 	toplevel.Prog = prog
 	for _, f := range funcs {
@@ -373,7 +407,20 @@ func (d *decoder) function() *Funcode {
 	numKwonlyParams := d.int()
 	hasVarargs := d.int() != 0
 	hasKwargs := d.int() != 0
+	var typ *types.GeneralCallable
+	if d.int() != 0 {
+		t, err := types.DecodeType(d.bytes())
+		if err != nil {
+			panic(err) // recovered by DecodeProgram
+		}
+		var ok bool
+		typ, ok = t.(*types.GeneralCallable)
+		if !ok {
+			panic(fmt.Errorf("function %s has type %s, want a def signature", id.Name, t)) // recovered by DecodeProgram
+		}
+	}
 	return &Funcode{
+		Type: typ,
 		// Prog is filled in later.
 		Pos:             id.Pos,
 		Name:            id.Name,

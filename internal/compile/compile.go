@@ -37,6 +37,7 @@ import (
 
 	"go.starlark.net/resolve"
 	"go.starlark.net/syntax"
+	"go.starlark.net/types"
 )
 
 // Disassemble causes the assembly code for each function
@@ -46,7 +47,7 @@ var Disassemble = false
 const debug = false // make code generation verbose, for debugging the compiler
 
 // Increment this to force recompilation of saved bytecode files.
-const Version = 14
+const Version = 15
 
 type Opcode uint8
 
@@ -312,11 +313,16 @@ func (op Opcode) String() string {
 type Program struct {
 	Loads     []Binding // name (really, string) and position of each load stmt
 	Names     []string  // names of attributes and predeclared variables
-	Constants []any     // = string | int64 | float64 | *big.Int | Bytes
+	Constants []any     // = string | int64 | float64 | *big.Int | Bytes | types.Constructor
 	Functions []*Funcode
 	Globals   []Binding // for error messages and tracing
 	Toplevel  *Funcode  // module initialization function
 	Recursion bool      // disable recursion check for functions in this file
+
+	// DynamicTypeCheck enables run-time checking of the arguments,
+	// default values, and results of functions with annotated
+	// signatures (see Funcode.Type).
+	DynamicTypeCheck bool
 }
 
 // The type of a bytes literal value, to distinguish from text string.
@@ -340,6 +346,11 @@ type Funcode struct {
 	NumParams             int
 	NumKwonlyParams       int
 	HasVarargs, HasKwargs bool
+
+	// Type is the static type of a function whose signature has type
+	// annotations, or nil. It is recorded only if the program was
+	// compiled with type information (see syntax.FileOptions.ResolveTypes).
+	Type *types.GeneralCallable
 
 	// -- transient state --
 
@@ -365,6 +376,7 @@ type pcomp struct {
 	names     map[string]uint32
 	constants map[any]uint32
 	functions map[*Funcode]uint32
+	table     *types.Table // may be nil
 }
 
 // An fcomp holds the compiler state for a Funcode.
@@ -490,17 +502,23 @@ func bindings(bindings []*resolve.Binding) []Binding {
 func Expr(opts *syntax.FileOptions, expr syntax.Expr, name string, locals []*resolve.Binding) *Program {
 	pos := syntax.Start(expr)
 	stmts := []syntax.Stmt{&syntax.ReturnStmt{Result: expr}}
-	return File(opts, stmts, pos, name, locals, nil)
+	return File(opts, stmts, pos, name, locals, nil, nil)
 }
 
 // File compiles the statements of a file into a program.
 // The options must be consistent with those used when parsing stmts.
-func File(opts *syntax.FileOptions, stmts []syntax.Stmt, pos syntax.Position, name string, locals, globals []*resolve.Binding) *Program {
+//
+// The type table, if non-nil, provides the values of type alias
+// statements and the types of functions with annotated signatures;
+// it must be provided if opts.ResolveTypes().
+func File(opts *syntax.FileOptions, stmts []syntax.Stmt, pos syntax.Position, name string, locals, globals []*resolve.Binding, table *types.Table) *Program {
 	pcomp := &pcomp{
 		prog: &Program{
-			Globals:   bindings(globals),
-			Recursion: opts.Recursion,
+			Globals:          bindings(globals),
+			Recursion:        opts.Recursion,
+			DynamicTypeCheck: opts.DynamicTypeCheck && table != nil,
 		},
+		table:     table,
 		names:     make(map[string]uint32),
 		constants: make(map[any]uint32),
 		functions: make(map[*Funcode]uint32),
@@ -1048,6 +1066,9 @@ func (fcomp *fcomp) stmts(stmts []syntax.Stmt) {
 }
 
 func (fcomp *fcomp) stmt(stmt syntax.Stmt) {
+	if fcomp.typeStmt(stmt) {
+		return
+	}
 	switch stmt := stmt.(type) {
 	case *syntax.ExprStmt:
 		if _, ok := stmt.X.(*syntax.Literal); ok {
@@ -1240,6 +1261,32 @@ func (fcomp *fcomp) stmt(stmt syntax.Stmt) {
 		start, _ := stmt.Span()
 		log.Panicf("%s: exec: unexpected statement %T", start, stmt)
 	}
+}
+
+// typeStmt compiles the type syntax statements.
+// It reports whether stmt was such a statement.
+func (fcomp *fcomp) typeStmt(stmt syntax.Stmt) bool {
+	switch stmt := stmt.(type) {
+	case *syntax.VarStmt:
+		// A declaration has no run-time effect.
+		return true
+
+	case *syntax.TypeAliasStmt:
+		// The dynamic effect of a type alias statement is to assign
+		// the statically computed type constructor to the name.
+		// (Without type resolution, it is ignored.)
+		if table := fcomp.pcomp.table; table != nil {
+			ctor := table.Constructor(stmt.Name.Binding.(*resolve.Binding))
+			if ctor == nil {
+				log.Panicf("%s: no type constructor for type alias %s", stmt.TypePos, stmt.Name.Name)
+			}
+			fcomp.setPos(stmt.TypePos)
+			fcomp.emit1(CONSTANT, fcomp.pcomp.constantIndex(ctor))
+			fcomp.set(stmt.Name)
+		}
+		return true
+	}
+	return false
 }
 
 // assign implements lhs = rhs for arbitrary expressions lhs.
@@ -1451,6 +1498,10 @@ func (fcomp *fcomp) expr(e syntax.Expr) {
 
 	case *syntax.LambdaExpr:
 		fcomp.function(e.Function.(*resolve.Function))
+
+	case *syntax.CastExpr:
+		// A cast has no run-time effect.
+		fcomp.expr(e.X)
 
 	default:
 		start, _ := e.Span()
@@ -1868,6 +1919,9 @@ func (fcomp *fcomp) function(f *resolve.Function) {
 	funcode.NumKwonlyParams = f.NumKwonlyParams
 	funcode.HasVarargs = f.HasVarargs
 	funcode.HasKwargs = f.HasKwargs
+	if table := fcomp.pcomp.table; table != nil {
+		funcode.Type = table.AnnotatedFuncType(f)
+	}
 	fcomp.emit1(MAKEFUNC, fcomp.pcomp.functionIndex(funcode))
 }
 

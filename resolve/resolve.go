@@ -267,6 +267,7 @@ type block struct {
 	// In the file (root) block, both these fields are nil.
 	function *Function             // only for function blocks
 	comp     *syntax.Comprehension // only for comprehension blocks
+	alias    *syntax.TypeAliasStmt // only for type alias blocks
 
 	// bindings maps a name to its binding.
 	// A local binding has an index into its innermost enclosing container's locals array.
@@ -297,6 +298,9 @@ func (b *block) String() string {
 	}
 	if b.comp != nil {
 		return "comprehension block at " + fmt.Sprint(b.comp.Span())
+	}
+	if b.alias != nil {
+		return "type alias block at " + fmt.Sprint(b.alias.TypePos)
 	}
 	return "file block"
 }
@@ -524,10 +528,43 @@ func (r *resolver) stmt(stmt syntax.Stmt) {
 
 	case *syntax.AssignStmt:
 		r.expr(stmt.RHS)
+		if stmt.Type != nil {
+			r.typeExpr(stmt.Type)
+		}
 		isAugmented := stmt.Op != syntax.EQ
 		r.assign(stmt.LHS, isAugmented)
 
+	case *syntax.VarStmt:
+		r.typeExpr(stmt.Type)
+		r.bind(stmt.Name)
+
+	case *syntax.TypeAliasStmt:
+		if r.env != r.file {
+			r.errorf(stmt.TypePos, "type alias statement not at top level")
+		}
+		// Without type resolution, a type alias statement
+		// is parsed but otherwise ignored.
+		if r.options.ResolveTypes() {
+			r.bind(stmt.Name)
+			// The type parameters are local to the alias.
+			r.push(&block{alias: stmt})
+			for _, param := range stmt.Params {
+				r.bindLocal(param)
+			}
+			r.expr(stmt.Value)
+			r.pop()
+		}
+
 	case *syntax.DefStmt:
+		// Type annotations are resolved in the enclosing environment.
+		for _, t := range stmt.ParamTypes {
+			if t != nil {
+				r.typeExpr(t)
+			}
+		}
+		if stmt.ResultType != nil {
+			r.typeExpr(stmt.ResultType)
+		}
 		r.bind(stmt.Name)
 		fn := &Function{
 			Name:   stmt.Name.Name,
@@ -811,8 +848,35 @@ func (r *resolver) expr(e syntax.Expr) {
 	case *syntax.ParenExpr:
 		r.expr(e.X)
 
+	case *syntax.CastExpr:
+		r.typeExpr(e.Type)
+		r.expr(e.X)
+
+	case *syntax.IsInstanceExpr:
+		// TODO(bazel#27848): support isinstance, restricting the
+		// permitted types (e.g. list but not list[int]).
+		r.errorf(e.IsInstance, "isinstance() is not yet supported")
+
+	case *syntax.Ellipsis:
+		// The parser permits '...' only within type expressions.
+
+	case *syntax.TypeApplyExpr:
+		r.expr(e.Fn)
+		for _, arg := range e.Args {
+			r.expr(arg)
+		}
+
 	default:
 		log.Panicf("unexpected expr %T", e)
+	}
+}
+
+// typeExpr resolves the names within a type expression
+// (an annotation, or the type operand of a cast),
+// but only if type resolution is enabled.
+func (r *resolver) typeExpr(e syntax.Expr) {
+	if r.options.ResolveTypes() {
+		r.expr(e)
 	}
 }
 

@@ -1,0 +1,526 @@
+// Copyright 2026 The Bazel Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package starlark
+
+// This file connects the interpreter to the experimental static type
+// system (package types): the static types of values and built-ins,
+// type alias values, and dynamic type checking.
+
+import (
+	"fmt"
+	"log"
+	"slices"
+	"sync"
+
+	"go.starlark.net/resolve"
+	"go.starlark.net/syntax"
+	"go.starlark.net/types"
+)
+
+// A TypedValue is a value that reports its own static type.
+// Application-defined values may implement it to participate in
+// type checking; other application values have type Any.
+type TypedValue interface {
+	Value
+	StarlarkType() types.Type
+}
+
+// A TypeConstructorValue is a value that may be used within a type
+// expression, such as the value of a type alias statement.
+// Applications may predeclare such values to define types.
+type TypeConstructorValue interface {
+	Value
+	TypeConstructor() types.Constructor
+}
+
+// A TypeValue is a reified type: the run-time value of a type alias
+// statement, or of a universal type name such as Any.
+type TypeValue struct {
+	ctor    types.Constructor
+	nullary types.Type
+}
+
+var (
+	_ TypeConstructorValue = (*TypeValue)(nil)
+	_ TypedValue           = (*TypeValue)(nil)
+)
+
+// NewTypeValue returns a new value wrapping the type constructor.
+func NewTypeValue(ctor types.Constructor) *TypeValue {
+	return &TypeValue{ctor: ctor, nullary: types.Nullary(ctor)}
+}
+
+func (v *TypeValue) String() string                     { return "<Type " + v.ctor.String() + ">" }
+func (v *TypeValue) Type() string                       { return "Type" }
+func (v *TypeValue) Freeze()                            {} // immutable
+func (v *TypeValue) Truth() Bool                        { return True }
+func (v *TypeValue) Hash() (uint32, error)              { return hashString(v.ctor.String()), nil }
+func (v *TypeValue) TypeConstructor() types.Constructor { return v.ctor }
+func (v *TypeValue) StarlarkType() types.Type           { return types.TypeT }
+
+// HasInstance reports whether x is an instance of the type denoted by
+// this value (applied to no arguments).
+func (v *TypeValue) HasInstance(x Value) bool {
+	return types.AssignableFrom(v.nullary, StarlarkType(x), TypeContext())
+}
+
+// typeUniverse returns the values of the universal type constructors
+// whose names are not already in Universe, such as Any and Sequence.
+// They are visible only to files whose options resolve types.
+// (It is computed lazily since Universe is populated by an init function.)
+var typeUniverse = sync.OnceValue(func() StringDict {
+	env := make(StringDict)
+	for name, ctor := range types.Universe {
+		if _, ok := Universe[name]; !ok {
+			env[name] = NewTypeValue(ctor)
+		}
+	}
+	return env
+})
+
+// isUniversalFunc returns the predicate for universal names,
+// which includes the extra type constructors if types are resolved.
+func isUniversalFunc(opts *syntax.FileOptions) func(string) bool {
+	if opts.ResolveTypes() {
+		return func(name string) bool { return Universe.Has(name) || typeUniverse().Has(name) }
+	}
+	return Universe.Has
+}
+
+// universeLookup returns the value of a universal name.
+func universeLookup(name string) Value {
+	if v := Universe[name]; v != nil {
+		return v
+	}
+	return typeUniverse()[name]
+}
+
+// -- static types of values --
+
+// maxTypeDepth limits the depth of the computed type of a nested value.
+const maxTypeDepth = 50
+
+// StarlarkType returns the static type of the value x, as used by
+// dynamic type checking: for example, list[int | str] for [1, "a"].
+// Values of application-defined types that do not implement
+// [TypedValue] have type Any.
+func StarlarkType(x Value) types.Type {
+	return starlarkType(x, 0)
+}
+
+func starlarkType(x Value, depth int) types.Type {
+	if depth > maxTypeDepth {
+		return types.Any // self-referential or deeply nested value
+	}
+	switch x := x.(type) {
+	case NoneType:
+		return types.None
+	case Bool:
+		return types.Bool
+	case Int:
+		return types.Int
+	case Float:
+		return types.Float
+	case String:
+		return types.Str
+	case Bytes:
+		return types.Bytes
+	case *List:
+		if len(x.elems) == 0 {
+			if x.frozen {
+				return types.List(types.Never)
+			}
+			return types.List(types.Any)
+		}
+		var buf [4]types.Type
+		elems := buf[:0]
+		for _, e := range x.elems {
+			elems = addType(elems, starlarkType(e, depth+1))
+		}
+		return types.List(types.Union(elems...))
+	case Tuple:
+		elems := make([]types.Type, len(x))
+		for i, e := range x {
+			elems[i] = starlarkType(e, depth+1)
+		}
+		return types.Tuple(elems...)
+	case *Dict:
+		if x.Len() == 0 {
+			if x.ht.frozen {
+				return types.Dict(types.Never, types.Never)
+			}
+			return types.Dict(types.Any, types.Any)
+		}
+		var kbuf, vbuf [4]types.Type
+		keys, values := kbuf[:0], vbuf[:0]
+		for e := x.ht.head; e != nil; e = e.next {
+			keys = addType(keys, starlarkType(e.key, depth+1))
+			values = addType(values, starlarkType(e.value, depth+1))
+		}
+		return types.Dict(types.Union(keys...), types.Union(values...))
+	case *Set:
+		if x.Len() == 0 {
+			if x.ht.frozen {
+				return types.Set(types.Never)
+			}
+			return types.Set(types.Any)
+		}
+		var buf [4]types.Type
+		elems := buf[:0]
+		for e := x.ht.head; e != nil; e = e.next {
+			elems = addType(elems, starlarkType(e.key, depth+1))
+		}
+		return types.Set(types.Union(elems...))
+	case rangeValue:
+		return types.Sequence(types.Int)
+	case *Function:
+		return x.StarlarkType()
+	case *Builtin:
+		if t := builtinType(x); t != nil {
+			return t
+		}
+		return types.AnyCallable
+	case TypedValue:
+		return x.StarlarkType()
+	}
+	return types.Any
+}
+
+// addType adds t to the set of distinct types ts.
+//
+// It is used to accumulate the types of the elements of a collection,
+// which usually has only a few distinct types, so the set is a slice
+// (typically on the stack), not a map.
+func addType(ts []types.Type, t types.Type) []types.Type {
+	// Elements of the same type are usually adjacent.
+	if n := len(ts); n > 0 && ts[n-1] == t || slices.Contains(ts, t) {
+		return ts
+	}
+	return append(ts, t)
+}
+
+// StarlarkType returns the static type of the function: its declared
+// type if its signature has type annotations (and it was compiled
+// with type information), or else a callable type whose parameters
+// and result are all Any.
+func (fn *Function) StarlarkType() types.Type {
+	if fn.funcode.Type != nil {
+		return fn.funcode.Type
+	}
+	// Compute the all-Any type from the parameters.
+	n := fn.numNonResidualParams()
+	names := make([]string, n)
+	mandatory := make([]bool, n)
+	for i := 0; i < n; i++ {
+		names[i] = fn.funcode.Locals[i].Name
+		mandatory[i] = fn.ParamDefault(i) == nil
+	}
+	var varargs, kwargs types.Type
+	if fn.HasVarargs() {
+		varargs = types.Any
+	}
+	if fn.HasKwargs() {
+		kwargs = types.Any
+	}
+	numPositional := n - fn.funcode.NumKwonlyParams
+	return types.NewCallable(names, nil, 0, numPositional, mandatory, varargs, kwargs, types.Any)
+}
+
+func (fn *Function) numNonResidualParams() int {
+	n := fn.NumParams()
+	if fn.HasVarargs() {
+		n--
+	}
+	if fn.HasKwargs() {
+		n--
+	}
+	return n
+}
+
+// -- static types of built-ins --
+
+var builtinTypes struct {
+	once     sync.Once
+	universe map[string]types.Type // types of universal symbols
+	ctx      *typeContext
+}
+
+// typeContext implements types.Context using the signatures of the
+// methods of the built-in types.
+type typeContext struct {
+	str, bytes, list, dict, set map[string]types.Type
+}
+
+func (c *typeContext) Field(t types.Type, name string) types.Type {
+	switch t.(type) {
+	case *types.ListType:
+		return c.list[name]
+	case *types.DictType:
+		return c.dict[name]
+	case *types.SetType:
+		return c.set[name]
+	}
+	switch t {
+	case types.Str:
+		return c.str[name]
+	case types.Bytes:
+		return c.bytes[name]
+	}
+	return nil
+}
+
+// typeFunctions are the universal functions that are also type constructors.
+var typeFunctions = map[string]bool{
+	"bool": true, "bytes": true, "dict": true, "float": true, "int": true,
+	"list": true, "set": true, "str": true, "tuple": true,
+}
+
+func initBuiltinTypes() {
+	parse := func(sigs map[string]string) map[string]types.Type {
+		m := make(map[string]types.Type, len(sigs))
+		for name, sig := range sigs {
+			t, err := types.ParseSignature(sig, nil)
+			if err != nil {
+				log.Panicf("invalid signature for built-in %s: %v", name, err)
+			}
+			m[name] = t
+		}
+		return m
+	}
+	builtinTypes.ctx = &typeContext{
+		str:   parse(stringMethodSignatures),
+		bytes: parse(bytesMethodSignatures),
+		list:  parse(listMethodSignatures),
+		dict:  parse(dictMethodSignatures),
+		set:   parse(setMethodSignatures),
+	}
+	universe := parse(universeSignatures)
+	for name := range typeFunctions {
+		if t, ok := universe[name]; ok {
+			universe[name] = types.TypeFunction(t)
+		}
+	}
+	universe["None"] = types.None
+	universe["True"] = types.Bool
+	universe["False"] = types.Bool
+	for name := range typeUniverse() {
+		universe[name] = types.TypeT
+	}
+	builtinTypes.universe = universe
+}
+
+// TypeContext returns the type context that describes the fields and
+// methods of the built-in types.
+func TypeContext() types.Context {
+	builtinTypes.once.Do(initBuiltinTypes)
+	return builtinTypes.ctx
+}
+
+// UniversalType returns the static type of the named universal symbol,
+// or nil if there is no such symbol.
+func UniversalType(name string) types.Type {
+	builtinTypes.once.Do(initBuiltinTypes)
+	return builtinTypes.universe[name]
+}
+
+// builtinType returns the type of a universal function or a built-in
+// method, or nil if unknown.
+func builtinType(b *Builtin) types.Type {
+	ctx := TypeContext().(*typeContext)
+	switch b.recv.(type) {
+	case nil:
+		if Universe[b.name] == b {
+			return UniversalType(b.name)
+		}
+		return nil
+	case String:
+		return ctx.str[b.name]
+	case Bytes:
+		return ctx.bytes[b.name]
+	case *List:
+		return ctx.list[b.name]
+	case *Dict:
+		return ctx.dict[b.name]
+	case *Set:
+		return ctx.set[b.name]
+	}
+	return nil
+}
+
+// -- the static environment of a module --
+
+// typesModule implements types.Module for a file executed in the
+// specified predeclared environment (and, for a REPL, globals).
+type typesModule struct {
+	predeclared StringDict
+	globals     StringDict // may be nil
+}
+
+var _ types.Module = (*typesModule)(nil)
+
+func (m *typesModule) PredeclaredType(name string) types.Type {
+	if v, ok := m.predeclared[name]; ok {
+		return StarlarkType(v)
+	}
+	return nil
+}
+
+func (m *typesModule) UniversalType(name string) types.Type { return UniversalType(name) }
+
+func (m *typesModule) GlobalType(name string) types.Type {
+	if v, ok := m.globals[name]; ok {
+		return StarlarkType(v)
+	}
+	return nil
+}
+
+func (m *typesModule) Context() types.Context { return TypeContext() }
+
+func (m *typesModule) TypeConstructor(scope resolve.Scope, name string) types.Constructor {
+	var v Value
+	switch scope {
+	case resolve.Universal:
+		return types.Universe[name]
+	case resolve.Predeclared:
+		v = m.predeclared[name]
+	case resolve.Global:
+		v = m.globals[name]
+	}
+	if tc, ok := v.(TypeConstructorValue); ok {
+		return tc.TypeConstructor()
+	}
+	return nil
+}
+
+// TypeModule returns a [types.Module] describing the static
+// environment of a file executed with the specified predeclared names.
+func TypeModule(predeclared StringDict) types.Module {
+	return &typesModule{predeclared: predeclared}
+}
+
+// tagAndCheck performs type tagging and (if enabled) static type
+// checking of a resolved file. It returns nil if type information
+// is not required.
+func tagAndCheck(f *syntax.File, module *typesModule) (*types.Table, error) {
+	if !f.Options.ResolveTypes() {
+		return nil, nil
+	}
+	// TODO(adonovan): provide the types of loaded symbols.
+	// This requires that loads are performed before compilation.
+	table := types.Tag(f, module, nil)
+	if err := table.Err(); err != nil {
+		return nil, err
+	}
+	if f.Options.StaticTypeCheck {
+		types.Check(f, table, module)
+		if err := table.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return table, nil
+}
+
+// -- dynamic type checking --
+
+// isInstance reports whether x is a valid value of type t, that is,
+// whether t is assignable from the type of x.
+//
+// Computing the type of a collection requires visiting all its
+// elements, so isInstance first tries to decide from the kind of the
+// collection alone: it is rejected if t does not accept a collection
+// of that kind with elements of any type, and it is accepted if t
+// accepts such a collection without constraining its elements (as
+// for list, or Collection[Any]).
+func isInstance(x Value, t types.Type) bool {
+	if t == types.Any || t == types.Object {
+		return true
+	}
+	if shallow := shallowType(x); shallow != nil {
+		if !types.AssignableFrom(t, shallow, TypeContext()) {
+			return false // e.g. a list where a str is wanted
+		}
+		for _, u := range types.Unfold(t) {
+			if unconstrained[u] && types.AssignableFrom(u, shallow, TypeContext()) {
+				return true // e.g. a list where list or Sequence is wanted
+			}
+		}
+	}
+	return types.AssignableFrom(t, StarlarkType(x), TypeContext())
+}
+
+// shallowType returns the type of collection x with its element
+// types replaced by Any, or nil if x is not a list, dict, or set.
+// The shallow type is a gradual approximation of the type of x: if a
+// type is not assignable from it, neither is it assignable from the
+// type of x.
+func shallowType(x Value) types.Type {
+	switch x.(type) {
+	case *List:
+		return listOfAny
+	case *Dict:
+		return dictOfAny
+	case *Set:
+		return setOfAny
+	}
+	return nil
+}
+
+var (
+	listOfAny = types.List(types.Any)
+	dictOfAny = types.Dict(types.Any, types.Any)
+	setOfAny  = types.Set(types.Any)
+
+	// unconstrained holds the collection types whose type arguments
+	// are all Any. Such a type accepts a collection of a suitable kind
+	// whatever the types of its elements.
+	unconstrained = map[types.Type]bool{
+		listOfAny:                           true,
+		dictOfAny:                           true,
+		setOfAny:                            true,
+		types.Collection(types.Any):         true,
+		types.Sequence(types.Any):           true,
+		types.Mapping(types.Any, types.Any): true,
+		types.HomogeneousTuple(types.Any):   true,
+	}
+)
+
+// checkDefaults checks the default parameter values of a function
+// whose signature has type annotations.
+func checkDefaults(fn *Function) error {
+	t := fn.funcode.Type
+	for i := 0; i < fn.numNonResidualParams(); i++ {
+		if d := fn.ParamDefault(i); d != nil {
+			if want := t.ParamType(i); !isInstance(d, want) {
+				return fmt.Errorf("%s(): parameter '%s' has default value of type '%s', declares '%s'",
+					fn.Name(), fn.funcode.Locals[i].Name, StarlarkType(d), want)
+			}
+		}
+	}
+	return nil
+}
+
+// checkArgs checks the arguments of a call to a function whose
+// signature has type annotations.
+// TODO(bazel#27370): check *args and **kwargs too.
+func checkArgs(fn *Function, locals []Value) error {
+	t := fn.funcode.Type
+	for i := 0; i < fn.numNonResidualParams(); i++ {
+		if want := t.ParamType(i); !isInstance(locals[i], want) {
+			return fmt.Errorf("in call to %s(), parameter '%s' got value of type '%s', want '%s'",
+				fn.Name(), fn.funcode.Locals[i].Name, StarlarkType(locals[i]), want)
+		}
+	}
+	return nil
+}
+
+// checkResult checks the result of a call to a function whose
+// signature has type annotations.
+func checkResult(fn *Function, result Value) error {
+	if want := fn.funcode.Type.ResultType(); !isInstance(result, want) {
+		return fmt.Errorf("%s(): returns value of type '%s', declares '%s'",
+			fn.Name(), StarlarkType(result), want)
+	}
+	return nil
+}

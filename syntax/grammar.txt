@@ -6,11 +6,19 @@ File = {Statement | newline} eof .
 
 Statement = DefStmt | IfStmt | ForStmt | WhileStmt | SimpleStmt .
 
-DefStmt = 'def' identifier '(' [Parameters [',']] ')' ':' Suite .
+DefStmt = 'def' identifier [TypeParams] '(' [Parameters [',']] ')' ['->' TypeExpr] ':' Suite .
 
 Parameters = Parameter {',' Parameter}.
 
-Parameter = identifier | identifier '=' Test | '*' | '*' identifier | '**' identifier .
+Parameter = identifier [':' TypeExpr]
+          | identifier [':' TypeExpr] '=' Test
+          | '*'
+          | '*' identifier [':' TypeExpr]
+          | '**' identifier [':' TypeExpr]
+          .
+# NOTE: type annotations ([':' TypeExpr], ['->' TypeExpr], TypeParams)
+# are permitted only in def statements (not lambdas) and only
+# with the experimental FileOptions.TypeSyntax.
 
 IfStmt = 'if' Test ':' Suite {'elif' Test ':' Suite} ['else' ':' Suite] .
 
@@ -28,14 +36,22 @@ SmallStmt = ReturnStmt
           | AssignStmt
           | ExprStmt
           | LoadStmt
+          | VarStmt           # type syntax only
+          | TypeAliasStmt     # type syntax only
           .
 
 ReturnStmt   = 'return' [Expression] .
 BreakStmt    = 'break' .
 ContinueStmt = 'continue' .
 PassStmt     = 'pass' .
-AssignStmt   = Expression ('=' | '+=' | '-=' | '*=' | '/=' | '//=' | '%=' | '&=' | '|=' | '^=' | '<<=' | '>>=') Expression .
+AssignStmt   = Expression ('=' | '+=' | '-=' | '*=' | '/=' | '//=' | '%=' | '&=' | '|=' | '^=' | '<<=' | '>>=') Expression
+             | identifier ':' TypeExpr '=' Expression    # type syntax only
+             .
 ExprStmt     = Expression .
+
+VarStmt       = identifier ':' TypeExpr .
+TypeAliasStmt = 'type' identifier [TypeParams] '=' TypeExpr .
+# NOTE: 'type' is a soft keyword, recognized only before an identifier.
 
 LoadStmt = 'load' '(' string {',' [identifier '='] string} [','] ')' .
 
@@ -62,7 +78,13 @@ Operand = identifier
         | DictExpr | DictComp
         | '(' [Expression [',']] ')'
         | ('-' | '+') PrimaryExpr
+        | CastExpr           # type syntax only
+        | IsInstanceExpr     # type syntax only
         .
+
+CastExpr       = 'cast' '(' TypeExpr ',' Test [','] ')' .
+IsInstanceExpr = 'isinstance' '(' Test ',' TypeExpr [','] ')' .
+# NOTE: 'cast' and 'isinstance' are keywords only with type syntax.
 
 DotSuffix   = '.' identifier .
 CallSuffix  = '(' [Arguments [',']] ')' .
@@ -99,6 +121,21 @@ Expression = Test {',' Test} .
 # NOTE: trailing comma permitted only when within [...] or (...).
 
 LoopVariables = PrimaryExpr {',' PrimaryExpr} .
+
+# Type expressions (experimental; only with FileOptions.TypeSyntax).
+
+TypeParams = '[' identifier {',' identifier} [','] ']' .
+
+TypeExpr  = TypeAtom {'|' TypeAtom} .
+TypeAtom  = identifier ['[' TypeArg {',' TypeArg} ']'] .
+TypeArg   = TypeExpr
+          | '[' [TypeArg {',' TypeArg} [',']] ']'
+          | '{' [string ':' TypeArg {',' string ':' TypeArg} [',']] '}'
+          | '(' ')'
+          | string
+          | '...'
+          .
+# NOTE: with FileOptions.TolerateInvalidTypes, a TypeExpr may be any Test.
 
 
 # Notation (similar to Go spec):

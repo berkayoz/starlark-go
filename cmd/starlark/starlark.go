@@ -22,6 +22,7 @@ import (
 	"go.starlark.net/repl"
 	"go.starlark.net/resolve"
 	"go.starlark.net/starlark"
+	"go.starlark.net/syntax"
 	"golang.org/x/term"
 )
 
@@ -32,6 +33,11 @@ var (
 	profile    = flag.String("profile", "", "gather Starlark time profile in this file")
 	showenv    = flag.Bool("showenv", false, "on success, print final global environment")
 	execprog   = flag.String("c", "", "execute program `prog`")
+
+	// experimental type system flags
+	typeSyntax   = flag.Bool("types", false, "allow (experimental) type annotation syntax")
+	staticTypes  = flag.Bool("statictypes", false, "statically check type annotations (implies -types)")
+	dynamicTypes = flag.Bool("dynamictypes", false, "check types of annotated function calls at run time (implies -types)")
 )
 
 func init() {
@@ -90,7 +96,12 @@ func doMain() int {
 		}()
 	}
 
-	thread := &starlark.Thread{Load: repl.MakeLoad()}
+	opts := syntax.LegacyFileOptions()
+	opts.StaticTypeCheck = *staticTypes
+	opts.DynamicTypeCheck = *dynamicTypes
+	opts.TypeSyntax = *typeSyntax || *staticTypes || *dynamicTypes
+
+	thread := &starlark.Thread{Load: repl.MakeLoadOptions(opts)}
 	globals := make(starlark.StringDict)
 
 	// Ideally this statement would update the predeclared environment.
@@ -115,7 +126,7 @@ func doMain() int {
 			filename = flag.Arg(0)
 		}
 		thread.Name = "exec " + filename
-		globals, err = starlark.ExecFile(thread, filename, src, nil)
+		globals, err = starlark.ExecFileOptions(opts, thread, filename, src, nil)
 		if err != nil {
 			repl.PrintError(err)
 			return 1
@@ -126,7 +137,7 @@ func doMain() int {
 			fmt.Println("Welcome to Starlark (go.starlark.net)")
 		}
 		thread.Name = "REPL"
-		repl.REPL(thread, globals)
+		repl.REPLOptions(opts, thread, globals)
 		if stdinIsTerminal {
 			fmt.Println()
 		}

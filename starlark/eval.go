@@ -21,6 +21,7 @@ import (
 	"go.starlark.net/internal/spell"
 	"go.starlark.net/resolve"
 	"go.starlark.net/syntax"
+	"go.starlark.net/types"
 )
 
 // A Thread contains the state of a Starlark thread,
@@ -319,8 +320,11 @@ func (prog *Program) Load(i int) (string, syntax.Position) {
 
 // WriteTo writes the compiled module to the specified output stream.
 func (prog *Program) Write(out io.Writer) error {
-	data := prog.compiled.Encode()
-	_, err := out.Write(data)
+	data, err := prog.compiled.Encode()
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(data)
 	return err
 }
 
@@ -351,7 +355,11 @@ func ExecFile(thread *Thread, filename string, src any, predeclared StringDict) 
 // containing a backtrace.
 func ExecFileOptions(opts *syntax.FileOptions, thread *Thread, filename string, src any, predeclared StringDict) (StringDict, error) {
 	// Parse, resolve, and compile a Starlark source file.
-	_, mod, err := SourceProgramOptions(opts, filename, src, predeclared.Has)
+	f, err := opts.Parse(filename, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	mod, err := FileProgramEnv(f, predeclared)
 	if err != nil {
 		return nil, err
 	}
@@ -398,8 +406,30 @@ func SourceProgramOptions(opts *syntax.FileOptions, filename string, src any, is
 // a pre-declared identifier of the current module.
 // Its typical value is predeclared.Has,
 // where predeclared is a StringDict of pre-declared values.
+//
+// If the file's options enable type syntax with type checking (see
+// [syntax.FileOptions.ResolveTypes]), the static types of predeclared
+// names are unknown (Any), and they cannot be used as types;
+// use [FileProgramEnv] to provide their values.
 func FileProgram(f *syntax.File, isPredeclared func(string) bool) (*Program, error) {
-	if err := resolve.File(f, isPredeclared, Universe.Has); err != nil {
+	return fileProgram(f, isPredeclared, &typesModule{})
+}
+
+// FileProgramEnv is like [FileProgram], but it is provided with the
+// values of the predeclared environment, which determine the static
+// types of the predeclared names when type checking is enabled (see
+// [syntax.FileOptions.ResolveTypes]). Predeclared values that
+// implement [TypeConstructorValue] may be used within type expressions.
+func FileProgramEnv(f *syntax.File, predeclared StringDict) (*Program, error) {
+	return fileProgram(f, predeclared.Has, &typesModule{predeclared: predeclared})
+}
+
+func fileProgram(f *syntax.File, isPredeclared func(string) bool, tmodule *typesModule) (*Program, error) {
+	if err := resolve.File(f, isPredeclared, isUniversalFunc(f.Options)); err != nil {
+		return nil, err
+	}
+	table, err := tagAndCheck(f, tmodule)
+	if err != nil {
 		return nil, err
 	}
 
@@ -411,7 +441,7 @@ func FileProgram(f *syntax.File, isPredeclared func(string) bool) (*Program, err
 	}
 
 	module := f.Module.(*resolve.Module)
-	compiled := compile.File(f.Options, f.Stmts, pos, "<toplevel>", module.Locals, module.Globals)
+	compiled := compile.File(f.Options, f.Stmts, pos, "<toplevel>", module.Locals, module.Globals, table)
 
 	return &Program{compiled}, nil
 }
@@ -456,7 +486,11 @@ func ExecREPLChunk(f *syntax.File, thread *Thread, globals StringDict) error {
 
 	// -- variant of FileProgram --
 
-	if err := resolve.REPLChunk(f, globals.Has, predeclared.Has, Universe.Has); err != nil {
+	if err := resolve.REPLChunk(f, globals.Has, predeclared.Has, isUniversalFunc(f.Options)); err != nil {
+		return err
+	}
+	table, err := tagAndCheck(f, &typesModule{predeclared: predeclared, globals: globals})
+	if err != nil {
 		return err
 	}
 
@@ -468,7 +502,7 @@ func ExecREPLChunk(f *syntax.File, thread *Thread, globals StringDict) error {
 	}
 
 	module := f.Module.(*resolve.Module)
-	compiled := compile.File(f.Options, f.Stmts, pos, "<toplevel>", module.Locals, module.Globals)
+	compiled := compile.File(f.Options, f.Stmts, pos, "<toplevel>", module.Locals, module.Globals, table)
 	prog := &Program{compiled}
 
 	// -- variant of Program.Init --
@@ -482,7 +516,7 @@ func ExecREPLChunk(f *syntax.File, thread *Thread, globals StringDict) error {
 		}
 	}
 
-	_, err := Call(thread, toplevel, nil, nil)
+	_, err = Call(thread, toplevel, nil, nil)
 
 	// Reflect changes to globals back to parameter, even after an error.
 	for i, id := range prog.compiled.Globals {
@@ -510,6 +544,8 @@ func makeToplevelFunction(prog *Program, predeclared StringDict) *Function {
 			v = Bytes(c)
 		case float64:
 			v = Float(c)
+		case types.Constructor:
+			v = NewTypeValue(c)
 		default:
 			log.Panicf("unexpected constant %T: %v", c, c)
 		}
@@ -606,7 +642,7 @@ func ExprFuncOptions(options *syntax.FileOptions, filename string, src any, env 
 // makeExprFunc returns a no-argument function whose body is expr.
 // The options must be consistent with those used when parsing expr.
 func makeExprFunc(opts *syntax.FileOptions, expr syntax.Expr, env StringDict) (*Function, error) {
-	locals, err := resolve.ExprOptions(opts, expr, env.Has, Universe.Has)
+	locals, err := resolve.ExprOptions(opts, expr, env.Has, isUniversalFunc(opts))
 	if err != nil {
 		return nil, err
 	}

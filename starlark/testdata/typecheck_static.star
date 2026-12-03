@@ -1,0 +1,215 @@
+# Tests of static type checking. See TestStaticTypeCheckFiles in typecheck_static_test.go.
+#
+# A line with a comment of three '#' characters followed by a quoted
+# regexp must cause an error matching the regexp.
+#
+# Each chunk is type-checked but not executed, with the predeclared
+# values of staticPredeclared.
+
+# TypecheckSuccess
+n = 123 + 123
+---
+# TypecheckFailure
+n = 123 + 'abc' ### `operator '\+' cannot be applied to types 'int' and 'str'`
+_unused: bool  # ensure file uses type syntax
+---
+# UnknownSymbolAsType
+x: unknown ### `undefined: unknown`
+---
+# NonTypeSymbolAsType
+x: len ### `universal symbol 'len' cannot be used as a type`
+---
+# NoneAsType
+x: None = None
+---
+x: None = 123 ### `cannot assign type 'int' to 'x' of type 'None'`
+---
+# UniversalTypeConstructors
+# Universal type constructors that are not functions can be used as types ...
+def f(x: Mapping[str, Any] | Sequence[object]) -> Collection:
+    return x
+
+f([1, 2, 3])
+f({"a": 1, "b": "foobar"})
+
+# ... and also as values (e.g. for isinstance checks)
+print([Any, object, Collection, Mapping, Sequence])
+---
+# StarlarkBuiltinAsType
+x: list[int] = [123]
+---
+x: list[int] = ["abc"] ### `cannot assign type 'list\[str\]' to 'x' of type 'list\[int\]'`
+---
+# ListMethods
+x: list[int]
+y: int = x.pop(0)
+---
+x: list[int]
+x.pop("abc") ### `in call to 'x\.pop\(\)', parameter 'i' got value of type 'str', want 'int'`
+---
+x: list[int]
+x.does_not_exist ### `'x' of type 'list\[int\]' does not have field 'does_not_exist'`
+---
+# DictMethods
+d: dict[str, int]
+v: int = d.get("a", 0)
+d.setdefault("b", 2)
+---
+# SetMethods
+s: set[int]
+s.add(3)
+---
+# StrMethods
+s: str
+s.startswith("abc")
+---
+s: str
+s.startswith() ### `'s\.startswith\(\)' missing 1 required argument: sub`
+---
+# UniversalSymbolTypes
+b: bool = True
+b = False
+n: None = None
+s: str = str(123)
+i: int = int(123)
+f: float = float(123)
+l: list = list()
+d: dict = dict()
+se: set = set()
+---
+x: str = True ### `cannot assign type 'bool' to 'x' of type 'str'`
+---
+x: str = False ### `cannot assign type 'bool' to 'x' of type 'str'`
+---
+x: str = None ### `cannot assign type 'None' to 'x' of type 'str'`
+---
+x: int = str(123) ### `cannot assign type 'str' to 'x' of type 'int'`
+---
+x: str = int(123) ### `cannot assign type 'int' to 'x' of type 'str'`
+---
+x: str = float(123) ### `cannot assign type 'float' to 'x' of type 'str'`
+---
+x: str = list() ### `cannot assign type 'list\[Any\]' to 'x' of type 'str'`
+---
+x: str = dict() ### `cannot assign type 'dict\[Any, Any\]' to 'x' of type 'str'`
+---
+x: str = set() ### `cannot assign type 'set\[Any\]' to 'x' of type 'str'`
+---
+# PredeclaredSymbolTypes
+x: int = PREDECLARED_INT
+y: str = PREDECLARED_STR
+---
+x: str = PREDECLARED_INT ### `cannot assign type 'int' to 'x' of type 'str'`
+---
+x: int = PREDECLARED_STR ### `cannot assign type 'str' to 'x' of type 'int'`
+---
+# CallbackTypes
+def negate(x: int) -> int:
+    return -x
+
+min([1, 2, 3], key = negate)
+max([1, 2, 3], key = lambda x: -x)
+min([-1, -2, -3], key = abs)
+---
+x: int = min([1, 2, 3], key = 'abc') ### `parameter 'key' got value of type 'str', want 'Callable'`
+---
+# PredeclaredBuiltinTypes
+a: int = my_unannotated_subclass_value.foo()
+b: int = my_type_value.foo()
+c: int = my_type_subclass_value.foo()
+d: int = my_self_call_value()
+e: int = my_self_call_value.bar()
+f: int = my_explicitly_typed_value.some_field  # typed as struct-of-Any
+g: int = my_explicitly_typed_self_call_value()
+---
+x: str = my_unannotated_subclass_value ### `cannot assign type 'MyType' to 'x' of type 'str'`
+---
+x: str = my_type_value ### `cannot assign type 'MyType' to 'x' of type 'str'`
+---
+x: str = my_self_call_value ### `cannot assign type 'MySelfCallType' to 'x' of type 'str'`
+---
+x: str = my_self_call_value() ### `cannot assign type 'int' to 'x' of type 'str'`
+---
+x: str = my_explicitly_typed_self_call_value ### `cannot assign type 'ExplicitlyTypedSelfCall' to 'x' of type 'str'`
+---
+x: float = my_explicitly_typed_self_call_value() ### `cannot assign type 'int' to 'x' of type 'float'`
+---
+x: str = my_explicitly_typed_value ### `cannot assign type 'struct' to 'x' of type 'str'`
+---
+_: str = my_type_value.bar() ### `'my_type_value' of type 'MyType' does not have field 'bar'`
+---
+_: str = my_type_value() ### `'my_type_value' is not callable; got type 'MyType'`
+---
+# SubclassesShareSameAutoType
+_: None  # ensure file uses type syntax
+list_a = [my_type_value]  # inferred as list[MyType]
+list_a[0] = my_type_subclass_value
+list_b = [my_type_subclass_value]  # also inferred as list[MyType]
+list_b[0] = my_type_value
+---
+x: str = my_type_subclass_value ### `cannot assign type 'MyType' to 'x' of type 'str'`
+---
+# SelfReferentialTypes
+x = self_ref.self(self_ref)
+y = mutually_ref_a.b(mutually_ref_b).a(mutually_ref_a)
+_unused: bool = True  # ensure file uses type syntax
+---
+self_ref.self(123) ### `in call to 'self_ref\.self\(\)', parameter 'x' got value of type 'int', want 'SelfReferentialType'`
+_unused: bool = True
+---
+x: int = self_ref.self(self_ref) ### `cannot assign type 'SelfReferentialType' to 'x' of type 'int'`
+---
+mutually_ref_a.b(123) ### `in call to 'mutually_ref_a\.b\(\)', parameter 'x' got value of type 'int', want 'MutuallyReferentialTypeB'`
+_unused: bool = True
+---
+x: int = mutually_ref_a.b(mutually_ref_b) ### `cannot assign type 'MutuallyReferentialTypeB' to 'x' of type 'int'`
+---
+mutually_ref_b.a(123) ### `in call to 'mutually_ref_b\.a\(\)', parameter 'x' got value of type 'int', want 'MutuallyReferentialTypeA'`
+_unused: bool = True
+---
+x: int = mutually_ref_b.a(mutually_ref_a) ### `cannot assign type 'MutuallyReferentialTypeA' to 'x' of type 'int'`
+---
+# NonTypeConstructorLoadedValues_CannotBeUsedAsTypeConstructors
+# The type checker has no loader, so loaded symbols are untyped, and
+# none of them (not even a loaded type alias) can be used as a type.
+load("dep.bzl", "not_a_type")
+x: not_a_type = 123 ### `local symbol 'not_a_type' cannot be used as a type`
+---
+# TypeType
+def type_acceptor(x: Type) -> bool:
+    return True
+
+type my_type = list[int]
+
+type_acceptor(list)
+type_acceptor(dict)
+type_acceptor(my_type)
+type_acceptor(None)  # None is its own type
+type_acceptor(Type)  # the type of Type is Type!
+---
+def type_acceptor(x: Type) -> bool:
+    return True
+
+type_acceptor(123) ### `in call to 'type_acceptor\(\)', parameter 'x' got value of type 'int', want 'Type'`
+---
+# Fail_Wrapper
+# Never is assignable to any other type, so the fail wrapper can declare any return type.
+def fail_wrapper_with_arbitrary_return_type(msg: str) -> int:
+    fail("Error: " + msg)
+---
+# Fail_IgnoredByReturnTypeCheck
+def f(x: int) -> int:
+    if x < 0:
+        fail("negative input")
+    return x
+---
+fail_wrapper = lambda msg: fail("Error: " + msg)
+
+def f(x: int) -> int:
+    if x >= 0:
+        return x
+    fail_wrapper("negative input")
+---
+# UntypedApplicationValues
+# An application value that does not implement TypedValue has type Any.
+x: str = unannotated_value

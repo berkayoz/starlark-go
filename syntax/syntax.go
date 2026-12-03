@@ -89,27 +89,35 @@ type Stmt interface {
 	stmt()
 }
 
-func (*AssignStmt) stmt() {}
-func (*BranchStmt) stmt() {}
-func (*DefStmt) stmt()    {}
-func (*ExprStmt) stmt()   {}
-func (*ForStmt) stmt()    {}
-func (*WhileStmt) stmt()  {}
-func (*IfStmt) stmt()     {}
-func (*LoadStmt) stmt()   {}
-func (*ReturnStmt) stmt() {}
+func (*AssignStmt) stmt()    {}
+func (*BranchStmt) stmt()    {}
+func (*DefStmt) stmt()       {}
+func (*ExprStmt) stmt()      {}
+func (*ForStmt) stmt()       {}
+func (*WhileStmt) stmt()     {}
+func (*IfStmt) stmt()        {}
+func (*LoadStmt) stmt()      {}
+func (*ReturnStmt) stmt()    {}
+func (*VarStmt) stmt()       {}
+func (*TypeAliasStmt) stmt() {}
 
 // An AssignStmt represents an assignment:
 //
 //	x = 0
 //	x, y = y, x
 //	x += 1
+//	x: int = 0     (type syntax only)
 type AssignStmt struct {
 	commentsRef
 	OpPos Position
 	Op    Token // = EQ | {PLUS,MINUS,STAR,PERCENT}_EQ
 	LHS   Expr
 	RHS   Expr
+
+	// Type annotation (type syntax only). If Type is non-nil,
+	// LHS is an *Ident and Op is EQ.
+	Colon Position
+	Type  Expr // may be nil
 }
 
 func (x *AssignStmt) Span() (start, end Position) {
@@ -128,12 +136,83 @@ type DefStmt struct {
 	Rparen Position
 	Body   []Stmt
 
+	// Type syntax (only if FileOptions.TypeSyntax).
+	//
+	// TypeParams are the names of the optional type parameters:
+	// def f[T, U](...).
+	//
+	// ParamTypes is either nil (no parameter has an annotation)
+	// or parallel to Params, holding the annotation of each
+	// parameter (or nil if it has none).
+	//
+	// ResultType is the optional "-> T" annotation of the result.
+	TypeParams []*Ident
+	ParamTypes []Expr
+	Arrow      Position
+	ResultType Expr // may be nil
+
 	Function any // a *resolve.Function, set by resolver
 }
 
 func (x *DefStmt) Span() (start, end Position) {
 	_, end = x.Body[len(x.Body)-1].Span()
 	return x.Def, end
+}
+
+// HasTypeAnnotations reports whether the function signature has
+// any type annotations (on parameters or the result).
+func (x *DefStmt) HasTypeAnnotations() bool {
+	if x.ResultType != nil {
+		return true
+	}
+	for _, t := range x.ParamTypes {
+		if t != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// ParamType returns the type annotation of the ith parameter, or nil.
+func (x *DefStmt) ParamType(i int) Expr {
+	if x.ParamTypes == nil {
+		return nil
+	}
+	return x.ParamTypes[i]
+}
+
+// A VarStmt represents a variable declaration with a type annotation
+// but no initializer (type syntax only):
+//
+//	x: int
+type VarStmt struct {
+	commentsRef
+	Name  *Ident
+	Colon Position
+	Type  Expr
+}
+
+func (x *VarStmt) Span() (start, end Position) {
+	_, end = x.Type.Span()
+	return x.Name.NamePos, end
+}
+
+// A TypeAliasStmt represents a type alias declaration (type syntax only):
+//
+//	type T = int | str
+//	type Pair[K, V] = tuple[K, V]
+type TypeAliasStmt struct {
+	commentsRef
+	TypePos Position // position of the 'type' soft keyword
+	Name    *Ident
+	Params  []*Ident // optional type parameters
+	Eq      Position
+	Value   Expr // type expression
+}
+
+func (x *TypeAliasStmt) Span() (start, end Position) {
+	_, end = x.Value.Span()
+	return x.TypePos, end
 }
 
 // An ExprStmt is an expression evaluated for side effects.
@@ -222,22 +301,83 @@ type Expr interface {
 	expr()
 }
 
-func (*BinaryExpr) expr()    {}
-func (*CallExpr) expr()      {}
-func (*Comprehension) expr() {}
-func (*CondExpr) expr()      {}
-func (*DictEntry) expr()     {}
-func (*DictExpr) expr()      {}
-func (*DotExpr) expr()       {}
-func (*Ident) expr()         {}
-func (*IndexExpr) expr()     {}
-func (*LambdaExpr) expr()    {}
-func (*ListExpr) expr()      {}
-func (*Literal) expr()       {}
-func (*ParenExpr) expr()     {}
-func (*SliceExpr) expr()     {}
-func (*TupleExpr) expr()     {}
-func (*UnaryExpr) expr()     {}
+func (*BinaryExpr) expr()     {}
+func (*CallExpr) expr()       {}
+func (*Comprehension) expr()  {}
+func (*CondExpr) expr()       {}
+func (*DictEntry) expr()      {}
+func (*DictExpr) expr()       {}
+func (*DotExpr) expr()        {}
+func (*Ident) expr()          {}
+func (*IndexExpr) expr()      {}
+func (*LambdaExpr) expr()     {}
+func (*ListExpr) expr()       {}
+func (*Literal) expr()        {}
+func (*ParenExpr) expr()      {}
+func (*SliceExpr) expr()      {}
+func (*TupleExpr) expr()      {}
+func (*UnaryExpr) expr()      {}
+func (*CastExpr) expr()       {}
+func (*IsInstanceExpr) expr() {}
+func (*Ellipsis) expr()       {}
+func (*TypeApplyExpr) expr()  {}
+
+// A CastExpr represents a cast expression (type syntax only):
+// cast(Type, X). Dynamically, it is equivalent to X; statically, it
+// asserts that X has the specified type.
+type CastExpr struct {
+	commentsRef
+	Cast   Position
+	Lparen Position
+	Type   Expr
+	X      Expr
+	Rparen Position
+}
+
+func (x *CastExpr) Span() (start, end Position) {
+	return x.Cast, x.Rparen.add(")")
+}
+
+// An IsInstanceExpr represents an isinstance expression (type syntax only):
+// isinstance(X, Type).
+type IsInstanceExpr struct {
+	commentsRef
+	IsInstance Position
+	Lparen     Position
+	X          Expr
+	Type       Expr
+	Rparen     Position
+}
+
+func (x *IsInstanceExpr) Span() (start, end Position) {
+	return x.IsInstance, x.Rparen.add(")")
+}
+
+// An Ellipsis represents the '...' token, which may appear only
+// within a type expression, as in tuple[int, ...].
+type Ellipsis struct {
+	commentsRef
+	Pos Position
+}
+
+func (x *Ellipsis) Span() (start, end Position) {
+	return x.Pos, x.Pos.add("...")
+}
+
+// A TypeApplyExpr represents the application of a type constructor
+// to type arguments within a type expression: Fn[Args...],
+// as in dict[str, int].
+type TypeApplyExpr struct {
+	commentsRef
+	Fn     *Ident
+	Lbrack Position
+	Args   []Expr
+	Rbrack Position
+}
+
+func (x *TypeApplyExpr) Span() (start, end Position) {
+	return x.Fn.NamePos, x.Rbrack.add("]")
+}
 
 // An Ident represents an identifier.
 type Ident struct {

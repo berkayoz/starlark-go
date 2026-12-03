@@ -20,8 +20,10 @@ import (
 	"os/signal"
 
 	"github.com/chzyer/readline"
+	"go.starlark.net/resolve"
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
+	"go.starlark.net/types"
 )
 
 var interrupted = make(chan os.Signal, 1)
@@ -147,12 +149,22 @@ func soleExpr(f *syntax.File) syntax.Expr {
 	return nil
 }
 
-// PrintError prints the error to stderr,
-// or its backtrace if it is a Starlark evaluation error.
+// PrintError prints the error to stderr: its backtrace if it is a
+// Starlark evaluation error, each of its errors if it is a list of
+// resolver or type errors, or else its message.
 func PrintError(err error) {
-	if evalErr, ok := err.(*starlark.EvalError); ok {
-		fmt.Fprintln(os.Stderr, evalErr.Backtrace())
-	} else {
+	switch err := err.(type) {
+	case *starlark.EvalError:
+		fmt.Fprintln(os.Stderr, err.Backtrace())
+	case resolve.ErrorList:
+		for _, e := range err {
+			fmt.Fprintln(os.Stderr, e)
+		}
+	case types.ErrorList:
+		for _, e := range err {
+			fmt.Fprintln(os.Stderr, e)
+		}
+	default:
 		fmt.Fprintln(os.Stderr, err)
 	}
 }

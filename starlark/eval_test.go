@@ -41,6 +41,9 @@ func getOptions(src string) *syntax.FileOptions {
 		GlobalReassign:    option(src, "globalreassign"),
 		LoadBindsGlobally: option(src, "loadbindsglobally"),
 		Recursion:         option(src, "recursion"),
+		TypeSyntax:        option(src, "types"),
+		StaticTypeCheck:   option(src, "statictypes"),
+		DynamicTypeCheck:  option(src, "dynamictypes"),
 	}
 }
 
@@ -153,6 +156,7 @@ func TestExecFile(t *testing.T) {
 		"testdata/string.star",
 		"testdata/time.star",
 		"testdata/tuple.star",
+		"testdata/typecheck_dynamic.star",
 		"testdata/recursion.star",
 		"testdata/module.star",
 		"testdata/while.star",

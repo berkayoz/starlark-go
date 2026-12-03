@@ -35,14 +35,54 @@ func Walk(n Node, f func(Node) bool) {
 
 	case *AssignStmt:
 		Walk(n.LHS, f)
+		if n.Type != nil {
+			Walk(n.Type, f)
+		}
 		Walk(n.RHS, f)
 
 	case *DefStmt:
 		Walk(n.Name, f)
+		for _, tparam := range n.TypeParams {
+			Walk(tparam, f)
+		}
+		for i, param := range n.Params {
+			Walk(param, f)
+			if t := n.ParamType(i); t != nil {
+				Walk(t, f)
+			}
+		}
+		if n.ResultType != nil {
+			Walk(n.ResultType, f)
+		}
+		walkStmts(n.Body, f)
+
+	case *VarStmt:
+		Walk(n.Name, f)
+		Walk(n.Type, f)
+
+	case *TypeAliasStmt:
+		Walk(n.Name, f)
 		for _, param := range n.Params {
 			Walk(param, f)
 		}
-		walkStmts(n.Body, f)
+		Walk(n.Value, f)
+
+	case *CastExpr:
+		Walk(n.Type, f)
+		Walk(n.X, f)
+
+	case *IsInstanceExpr:
+		Walk(n.X, f)
+		Walk(n.Type, f)
+
+	case *Ellipsis:
+		// no-op
+
+	case *TypeApplyExpr:
+		Walk(n.Fn, f)
+		for _, arg := range n.Args {
+			Walk(arg, f)
+		}
 
 	case *ForStmt:
 		Walk(n.Vars, f)

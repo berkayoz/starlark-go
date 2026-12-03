@@ -1,0 +1,1086 @@
+# Tests of the static type checker. See TestCheckFiles in checker_test.go.
+#
+# Each chunk is a separate file, type-checked with type syntax enabled.
+# A line with a comment of three '#' characters followed by a quoted
+# regexp must cause an error matching the regexp; errors on the same
+# line are matched together.
+# The error message includes the position, so a pattern beginning
+# ":COL: " also checks the column. A chunk containing "option:foo"
+# predeclares the types Foo and MutableFoo (see checkerUseFooModule).
+
+# assignment_simple
+n: int = 123
+---
+n: int = "abc" ### `:1: cannot assign type 'str' to 'n' of type 'int'`
+---
+n: int
+n = "abc" ### `:1: cannot assign type 'str' to 'n' of type 'int'`
+---
+# infer_assignment
+n = 123
+n + 456
+x: bool  # ensure toplevel code is type-checked
+---
+n = 123
+n + "456"  # not a static type error in untyped code
+---
+n = 123
+n + "456" ### `operator '\+' cannot be applied to types 'int' and 'str'`
+x: bool  # ensure toplevel code is type-checked
+---
+n = 123
+n = "456"  # subsequent assignments do not change the type ### `cannot assign type 'str' to 'n' of type 'int'`
+x: bool    # ensure toplevel code is type-checked
+---
+# Never cannot have a value assigned to it.
+never: Never
+never = 123 ### `cannot assign type 'int' to 'never' of type 'Never'`
+---
+# ... unless the RHS is also Never, which cannot have a value either. (Silly but legal.)
+never: Never
+also_never: Never
+never = also_never
+---
+# TODO: #28037 - in mypy, this is an error (attempt to use a variable of unknown type, since
+# the assignment is lexically below first use). We should treat it the same.
+def f() -> None:  # ensure function is type-checked
+    for i in [0, 1]:
+        if i == 1:
+            n + "456"
+        else:
+            n = 123
+---
+# assignment_to_immutable_supertype
+list_lvalue: list[int]
+dict_lvalue: dict[str, int]
+
+a: object = list_lvalue
+b: Sequence[int] = list_lvalue
+c: Collection[int|float|str] = list_lvalue  # immutable collections covariant
+d: Mapping[str, int|float] = dict_lvalue  # Mapping (not dict!) covariant in value
+e: Collection[str|int] = dict_lvalue  # as keys
+f: tuple[int, ...] = ()
+---
+# assignment_rvalue_inference
+# Empty list literals can be assigned to a target of any collection type, and empty dict
+# literals can be assigned to any mapping type (recursively).
+a: list[int] = []
+b: Sequence[str] = []
+c: Collection[bool] = []
+d: dict[str, int] = {}
+e: Mapping[str, int] = {}
+f: Collection[str] = {}  # as collection of keys
+---
+# Non-empty list/dict rvalues can be assigned to covariant mutable list/dict types
+# (recursively)
+g: list[int|float] = [1, 2, 3] + [4, 5, 6]
+h: list[list[int]|dict[str, str]] = [[]] if 1 == 0 else [{}]
+---
+# ... but not to incompatible ones.
+x: list[float] = [1, 2, 3] ### `:1: cannot assign type 'list\[int\]' to 'x' of type 'list\[float\]'`
+y: dict[str, int] = {'a': 1.0} ### `cannot assign type 'dict\[str, float\]' to 'y' of type 'dict\[str, int\]'`
+---
+# sequence_assignment
+x: int|str
+x, y = 1, "2"
+x, y = ["3", "4"]
+x, y = {"a": 3.14, "b": 2.71}  # a dict is treated as its sequence of keys
+s: set[str]
+x, y = s
+---
+# Multi-level lhs sequences
+(x, (y, z)) = [1, [2, 3]]
+---
+y: list[int]
+x, (y[0],) = 1, [2]
+---
+a: list[Any]
+(x, (y, [z])) = a
+---
+x: str
+x, y = "ab"  # type error: strings are not iterable in Starlark ### `:1: cannot assign non-iterable type 'str' to '\(x, y\)'`
+---
+x: str
+x, y = ("ab",) ### `:1: cannot assign type 'tuple\[str\]' to '\(x, y\)'; want 2-element sequence`
+---
+x: int
+x, y = 1, 2, 3 ### `:1: cannot assign type 'tuple\[int, int, int\]' to '\(x, y\)'; want 2-element sequence`
+---
+x: list[int] = [0]
+x[0], y, z = 1, 2, "3"
+y + z ### `:3: operator '\+' cannot be applied to types 'int' and 'str'`
+---
+z: list[int|bool]
+x, y = z
+x + y ### `:3: operator '\+' cannot be applied to types 'bool \| int' and 'bool \| int'`
+---
+# lhs is type-checked even if rhs is Any.
+x: int
+z: Any
+x[0], y = z ### `:2: cannot index 'x' of type 'int'`
+---
+# sequence_assignment_order_of_operations
+_: Any  # ensure toplevel code is type-checked
+x, x[0] = ((1,), 2) ### `:4: x of type 'tuple\[int\]' does not support item assignment`
+---
+# sequence_assignment_rvalue_inference
+x: list[int|str]
+y: tuple[list[int|str], dict[int|str, int|str]]
+x, y = [], ([], {})
+x, y = ["a", "b"], ([1, 2], {"a": "b"})
+---
+# canTolerateIrrelevantStatementTypes
+type A = int
+int # expression statement
+def f() -> None:
+    for i in [0, 1]:
+        if i == 1:
+            break
+        else:
+            continue
+---
+# infer_dot
+# option:foo
+n: int
+n.f ### `:2: 'n' of type 'int' does not have field 'f'`
+---
+# option:foo
+s: struct[{'f': int}]
+s.g ### `:2: 's' of type 'struct\[\{"f": int\}\]' does not have field 'g'`
+---
+# option:foo
+o: Foo[int]
+o.g ### `:2: 'o' of type 'Foo\[int\]' does not have field 'g'`
+---
+# assignment_dot
+# option:foo
+o1: MutableFoo[int]
+o1.f = 123
+
+o2: Any
+o2.f = 123
+---
+# option:foo
+s: str
+s.f = 123 ### `:2: 's' of type 'str' does not have field 'f'`
+---
+# option:foo
+o: Foo[int]  # immutable
+o.f = 123 ### `:1: o of type 'Foo\[int\]' does not support field assignment`
+---
+# option:foo
+o: MutableFoo[int]
+o.f = 'abc' ### `:1: cannot assign type 'str' to 'o\.f' of type 'int'`
+---
+# option:foo
+o: MutableFoo[int]
+o.g = 123 ### `:2: 'o' of type 'MutableFoo\[int\]' does not have field 'g'`
+---
+# option:foo
+o: MutableFoo[int] | MutableFoo[bool]
+o.f = 123 ### `:1: cannot assign type 'int' to 'o\.f' which expects a value satisfying all of the 2 types \['bool', 'int'\]`
+---
+# Never cannot have a value
+# option:foo
+never: Never
+never.f = 123 ### `:1: cannot assign type 'int' to 'never\.f' of type 'Never'`
+---
+# ... unless the RHS is also Never, which cannot have a value either. (Silly but legal.)
+# option:foo
+never: Never
+never.f = never
+---
+# assignment_to_struct
+# option:foo
+rhs: Foo[int]
+any_struct: struct = rhs
+compatible_total_struct: struct[{"f": int | str}] = rhs
+compatible_partial_struct: struct[{"f": int | str}, ...] = rhs
+struct_of_no_fields: struct[{}] = rhs
+---
+# option:foo
+rhs: Foo[int]
+incompatible_total_struct: struct[{"f": int, "g": str}] = rhs ### `:1: cannot assign type 'Foo\[int\]' to 'incompatible_total_struct' of type 'struct\[\{"f": int, "g": str\}\]'`
+---
+# infer_index_nonIndexable
+n: int
+n["abc"] ### `:2: cannot index 'n' of type 'int'`
+---
+# Any doesn't save us from doing a bad operation on a non-Any type.
+n: int
+a: Any
+n[a] ### `:2: cannot index 'n' of type 'int'`
+---
+# assignment_index_nonIndexable
+n: int
+n["abc"] = 123 ### `:2: cannot index 'n' of type 'int'`
+---
+# assign_index_any
+a: Any
+a["abc"] = 123
+---
+# assign_index_never
+never: Never
+never[123] = 123 ### `:1: cannot assign type 'int' to 'never\[123\]' of type 'Never'`
+---
+# infer_index_dict
+d: dict[str, int]
+d[123] ### `:2: 'd' of type 'dict\[str, int\]' requires key type 'str', but got 'int'`
+---
+# assignment_index_dict
+# Exact match.
+d1: dict[str, int]
+d1["abc"] = 123
+
+# Subtyping match.
+d2: dict[object, int]
+d2["abc"] = 123
+
+# Any match.
+a: Any
+d1["abc"] = a
+---
+d: dict[str, int]
+d["abc"] = "abc" ### `:1: cannot assign type 'str' to 'd\["abc"\]' of type 'int'`
+---
+# This failure is through the infer() code path, also exercised in the test case above.
+d: dict[str, int]
+d[123] = 123 ### `:2: 'd' of type 'dict\[str, int\]' requires key type 'str', but got 'int'`
+---
+# infer_index_list
+arr: list[str]
+arr["abc"] ### `:4: 'arr' of type 'list\[str\]' must be indexed by an integer, but got 'str'`
+---
+# assignment_index_list
+# Normal case.
+arr: list[str]
+arr[123] = "abc"
+
+# Any as index.
+a: Any
+arr[a] = "abc"
+
+# Any as value.
+arr[123] = a
+---
+arr: list[str]
+arr[123] = 456 ### `:1: cannot assign type 'int' to 'arr\[123\]' of type 'str'`
+---
+# This failure is through the infer() code path, also exercised in the test case above.
+arr: list[str]
+arr["abc"] = "xyz" ### `:4: 'arr' of type 'list\[str\]' must be indexed by an integer, but got 'str'`
+---
+# infer_index_str
+s: str
+s["abc"] ### `:2: 's' of type 'str' must be indexed by an integer, but got 'str'`
+---
+# assignment_index_str
+# Normal case.
+s: str
+s[123] = "abc" ### `:1: s of type 'str' does not support item assignment`
+---
+# Any as index.
+s: str
+a: Any
+s[a] = "abc" ### `:1: s of type 'str' does not support item assignment`
+---
+# Any as value.
+s: str
+a: Any
+s[123] = a ### `:1: s of type 'str' does not support item assignment`
+---
+s: str
+s[123] = 456 ### `:1: cannot assign type 'int' to 's\[123\]' of type 'str'`
+---
+# This failure is through the infer() code path, also exercised in the test case above.
+s: str
+s["abc"] = "xyz" ### `:2: 's' of type 'str' must be indexed by an integer, but got 'str'`
+---
+# infer_index_tuple
+# Bad index type.
+t: tuple[int, str, bool]
+t["abc"] ### `:2: 't' of type 'tuple\[int, str, bool\]' must be indexed by an integer, but got 'str'`
+---
+t: tuple[str, ...]
+t["abc"] ### `:2: 't' of type 'tuple\[str, \.\.\.\]' must be indexed by an integer, but got 'str'`
+---
+# Statically knowable index out-of-range.
+t: tuple[int, str, bool]
+t[3] ### `:2: 't' of type 'tuple\[int, str, bool\]' is indexed by integer 3, which is out-of-range`
+---
+t: tuple[int, str, bool]
+t[-4] ### `:2: 't' of type 'tuple\[int, str, bool\]' is indexed by integer -4, which is out-of-range`
+---
+# assignment_index_tuple
+# Cannot assign a value to a tuple index
+t: tuple[int, str, bool]
+t[1] = "abc" ### `:1: t of type 'tuple\[int, str, bool\]' does not support item assignment`
+---
+t: tuple[str, ...]
+t[1] = "abc" ### `:1: t of type 'tuple\[str, \.\.\.\]' does not support item assignment`
+---
+# ... even when the value is Any
+val: Any
+t: tuple[int, str, bool]
+t[1] = val ### `:1: t of type 'tuple\[int, str, bool\]' does not support item assignment`
+---
+val: Any
+t: tuple[str, ...]
+t[1] = val ### `:1: t of type 'tuple\[str, \.\.\.\]' does not support item assignment`
+---
+# ... or the index is unknown
+i: Any
+t: tuple[int, str, bool]
+t[i] = "abc" ### `:1: t of type 'tuple\[int, str, bool\]' does not support item assignment`
+---
+i: Any
+t: tuple[str, ...]
+t[i] = "abc" ### `:1: t of type 'tuple\[str, \.\.\.\]' does not support item assignment`
+---
+# If the value is of the wrong type, we still report an error about tuple index assignment.
+t: tuple[int, str, bool]
+t[1] = {"foo": "bar"} ### `:1: t of type 'tuple\[int, str, bool\]' does not support item assignment`
+---
+t: tuple[str, ...]
+t[1] = {"foo": "bar"} ### `:1: t of type 'tuple\[str, \.\.\.\]' does not support item assignment`
+---
+# assignment_index_nested
+x: list[list[int]]
+x[0][0] = 1
+---
+x: list[tuple[int]]
+x[0][0] = 1 ### `:1: x\[0\] of type 'tuple\[int\]' does not support item assignment`
+---
+# assignment_index_union
+u: list[int] | dict[Any, int]
+u[1] = 123
+---
+u: list[str] | list[int]
+u[1] = "abc" ### `:1: cannot assign type 'str' to 'u\[1\]' which expects a value satisfying all of the 2 types \['int', 'str'\]`
+---
+u: list[str|int]
+u[1] = "abc"
+---
+# augmented_assignment
+# option:foo
+x: list[int]
+x += [1, 2]
+x[0] += 3
+
+y: dict[str, int]
+y |= {"answer": 42}
+y["key"] //= 2
+
+z: set[int|str]
+z_rhs: set[str]
+z ^= z_rhs
+
+w: MutableFoo[int]
+w.f *= 2
+---
+# Augmented assignment to an immutable value is legal as long as the types match.
+# option:foo
+x: int | float
+x += 1.5
+
+y: str
+y *= 2
+
+z: tuple[int, ...]
+z += (1, 2)
+---
+# Binary operator cannot be applied to LHS and RHS types.
+# option:foo
+x: int
+x += "abc" ### `:3: operator '\+=' cannot be applied to types 'int' and 'str'`
+---
+# TODO(b/141263526): we may want to support list += sequence.
+# option:foo
+x: list[int]
+x += (1, 2) ### `:3: operator '\+=' cannot be applied to types 'list\[int\]' and 'tuple\[int, int\]'`
+---
+# Binary operator can be applied to LHS and RHS types, but the result is not assignable to LHS
+# option:foo
+x: int
+x += 1.5 ### `:3: operator '\+=' cannot be applied to types 'int' and 'float': cannot update 'x' of type 'int' with a result value of type 'float'`
+---
+# option:foo
+x: dict[str, int]
+x |= {1: 2.3} ### `:3: operator '\|=' cannot be applied to types 'dict\[str, int\]' and 'dict\[int, float\]': cannot update 'x' of type 'dict\[str, int\]' with a result value of type 'dict\[int \| str, float \| int\]'`
+---
+# option:foo
+x: tuple[int, str]
+x += ("hello", ) ### `:3: operator '\+=' cannot be applied to types 'tuple\[int, str\]' and 'tuple\[str\]': cannot update 'x' of type 'tuple\[int, str\]' with a result value of type 'tuple\[int, str, str\]'`
+---
+# Invalid index/field assignments.
+# option:foo
+x: str
+x[1] += "a" ### `:1: x of type 'str' does not support item assignment`
+---
+# option:foo
+x: tuple[int, ...] | list
+x[0] += 42 ### `:1: x of type 'tuple\[int, \.\.\.\] \| list\[Any\]' does not support item assignment`
+---
+# option:foo
+x: Foo[int] # immutable
+x.f *= 2 ### `:1: x of type 'Foo\[int\]' does not support field assignment`
+---
+# option:foo
+x: MutableFoo[int] | Foo[int]  # potentially immutable
+x.f *= 2 ### `:1: x of type 'Foo\[int\] \| MutableFoo\[int\]' does not support field assignment`
+---
+# infer_slice
+# Invalid operand type
+x: int; x[:2:-1] ### `invalid slice operand 'x' of type 'int', expected Sequence or str`
+---
+# Invalid index types
+x: str; [][x:] ### `got 'str' for start index, want int`
+---
+y: Any | bool; [][:y:] ### `got 'Any \| bool' for stop index, want int`
+---
+z: float; [][::z] ### `got 'float' for slice step, want int`
+---
+# Invalid step
+x: list; x[::0] ### `slice step cannot be zero`
+---
+# infer_unary_operator
+# Unsupported operations.
+x: str
+-x ### `:1: operator '-' cannot be applied to type 'str'`
+---
+x: str
++x ### `:1: operator '\+' cannot be applied to type 'str'`
+---
+x: str
+~x ### `:1: operator '~' cannot be applied to type 'str'`
+---
+x: str | int
+-x ### `:1: operator '-' cannot be applied to type 'int \| str'`
+---
+# infer_comparison
+# unsupported operations
+x: str; y: int; x < y ### `operator '<' cannot be applied to types 'str' and 'int'`
+---
+x: bool; 0.0 > x ### `operator '>' cannot be applied to types 'float' and 'bool'`
+---
+x: str; y: str; {x: 1} >= {y: 2} ### `operator '>=' cannot be applied to types 'dict\[str, int\]' and 'dict\[str, int\]'`
+---
+x: dict[str, int]; y: Any; x < y ### `operator '<' cannot be applied to types 'dict\[str, int\]' and 'Any'`
+---
+x: Any; y: dict[str, int]; x >= y ### `operator '>=' cannot be applied to types 'Any' and 'dict\[str, int\]'`
+---
+# because lhs str is incomparable to rhs int (and vice versa)
+x: int | str; y: int | str; x < y ### `operator '<' cannot be applied to types 'int \| str' and 'int \| str'`
+---
+# Incomparable compound types
+x: list[int|str]; y: list[str]; x < y ### `operator '<' cannot be applied to types 'list\[int \| str\]' and 'list\[str\]'`
+---
+x: tuple[int, str]; y: tuple[str, int]; x >= y ### `operator '>=' cannot be applied to types 'tuple\[int, str\]' and 'tuple\[str, int\]'`
+---
+x: tuple[int, str]; y: tuple[int|str, ...]; x >= y ### `operator '>=' cannot be applied to types 'tuple\[int, str\]' and 'tuple\[int \| str, \.\.\.\]'`
+---
+x: list[tuple[str, int]]; y: list[tuple[bool, Any]]; x >= y ### `operator '>=' cannot be applied to types 'list\[tuple\[str, int\]\]' and 'list\[tuple\[bool, Any\]\]'`
+---
+# infer_plus_binary_operator
+# unsupported operations
+x: str; x + 1 ### `operator '\+' cannot be applied to types 'str' and 'int'`
+---
+x: int|str; y: str; x + y ### `operator '\+' cannot be applied to types 'int \| str' and 'str'`
+---
+# infer_pipe_binary_operator
+# unsupported operations
+x: int; x | 2.0 ### `operator '\|' cannot be applied to types 'int' and 'float'`
+---
+x: int|set[int]; y: int|set[int]; x | y ### `operator '\|' cannot be applied to types 'set\[int\] \| int' and 'set\[int\] \| int'`
+---
+# infer_ampersand_binary_operator
+# unsupported operations
+x: int; x & 2.0 ### `operator '&' cannot be applied to types 'int' and 'float'`
+---
+x: int; y: set[int]; x & y ### `operator '&' cannot be applied to types 'int' and 'set\[int\]'`
+---
+# infer_caret_binary_operator
+# unsupported operations
+x: int; y: float; x ^ y ### `operator '\^' cannot be applied to types 'int' and 'float'`
+---
+x: int; y: set[int]; x ^ y ### `operator '\^' cannot be applied to types 'int' and 'set\[int\]'`
+---
+# infer_bitshift_binary_operators
+# unsupported operations
+x: int; x << 2.0 ### `operator '<<' cannot be applied to types 'int' and 'float'`
+---
+x: bool; y: int; x >> y ### `operator '>>' cannot be applied to types 'bool' and 'int'`
+---
+# infer_minus_binary_operator
+# unsupported operations
+x: str; x - 1 ### `operator '-' cannot be applied to types 'str' and 'int'`
+---
+x: int; y: set[int]; x - y ### `operator '-' cannot be applied to types 'int' and 'set\[int\]'`
+---
+# infer_star_binary_operator
+# unsupported operations
+x: str; x * 1.0 ### `operator '\*' cannot be applied to types 'str' and 'float'`
+---
+x: bool; y: int; x * y ### `operator '\*' cannot be applied to types 'bool' and 'int'`
+---
+# infer_slash_binary_operator
+# unsupported operations
+x: int; y: str; x / y ### `operator '/' cannot be applied to types 'int' and 'str'`
+---
+x: str; y: float; x // y ### `operator '//' cannot be applied to types 'str' and 'float'`
+---
+# infer_percent_binary_operator
+# unsupported operations
+x: float; x % 'hello' ### `operator '%' cannot be applied to types 'float' and 'str'`
+---
+# infer_in_binary_operator
+# unsupported operations
+x: Any; x in 42 ### `operator 'in' cannot be applied to types 'Any' and 'int'`
+---
+x: str; ['e'] not in x ### `operator 'not in' cannot be applied to types 'list\[str\]' and 'str'`
+---
+# infer_call
+# Infer types of list/dict literals in argument values (same mechanism as rvalue inference
+# for assignments)
+def f(x: list[int|str], y: dict[str|int, int|float]) -> None:
+    pass
+f([], {})
+f([1, 2, 3], {"a": 1, "b": 2})
+---
+# Cannot call a non-callable
+f: int
+f(42) ### `:1: 'f' is not callable; got type 'int'`
+---
+def f(x: int) -> int:
+    return x
+g: int
+(f if 1 else g)(42) ### `'f if 1 else g' is not callable; got type '<def \(x: int\) -> int> \| int'`
+---
+# infer_call_bad_arguments
+# Wrong argument types
+def f(x: Any, y: int) -> int:
+    return 0
+f(123, "hello") ### `in call to 'f\(\)', parameter 'y' got value of type 'str', want 'int'`
+---
+f: Callable[[Any, int], int]
+f(123, "hello") ### `in call to 'f\(\)', parameter #2 got value of type 'str', want 'int'`
+---
+# Too many positionals
+def f(x: int, y: int) -> int:
+    return 0
+f(1, 2, 3) ### `'f\(\)' accepts exactly 2 positional arguments but got 3`
+---
+f: Callable[[int], int]
+f(1, 2, 3) ### `'f\(\)' accepts exactly 1 positional argument but got 3`
+---
+# Unexpected arguments
+def f(x: int, misspelled: int) -> int:
+    return 0
+f(x = 1, mispelled = 2) ### `'f\(\)' got unexpected keyword argument: mispelled \(did you mean 'misspelled'\?\)`
+---
+f: Callable[[int], int]
+f(1, named = 2) ### `'f\(\)' got unexpected keyword argument: named`
+---
+# Missing required arguments
+def f(x: int, y: int) -> int:
+    return 0
+f(42) ### `'f\(\)' missing 1 required argument: y`
+---
+f: Callable[[int, int], int]
+f(42) ### `'f\(\)' accepts exactly 2 positional arguments but got 1`
+---
+def f(x: int, y: int, z) -> int:
+    return 0
+f(42) ### `'f\(\)' missing 2 required arguments: y, z`
+---
+def f(x: int, y: int, *, z) -> int:
+    return 0
+f(42) ### `'f\(\)' missing 2 required arguments: y, z`
+---
+def f(x: int, y: int, z: str = "has_default") -> int:
+    return 0
+f(42) ### `'f\(\)' missing 1 required argument: y`
+---
+def f(x: int, y: int, *, z: str = "has_default") -> int:
+    return 0
+f(42) ### `'f\(\)' missing 1 required argument: y`
+---
+# infer_call_varargs
+# Wrong shape
+def f(*args) -> int:
+    return 0
+args: str
+f(*args) ### `argument after \* must be a sequence, not 'str'`
+---
+def f(*args) -> int:
+    return 0
+args: str | list[str]
+f(*args) ### `argument after \* must be a sequence, not 'list\[str\] \| str'`
+---
+# Wrong element type
+def f(*args: float) -> int:
+    return 0
+args: list[str] | list[float]
+f(*args) ### `in call to 'f\(\)', elements of argument after \* must be 'float', not 'float \| str'`
+---
+# Wrong type of residual positional arguments
+def f(x: int, *args: str|float) -> int:
+    return 0
+f(1, 2, 3) ### `in call to 'f\(\)', residual positional arguments must be 'float \| str', not 'int'`
+---
+# infer_call_kwargs
+# Wrong shape
+def f(**kwargs) -> int:
+    return 0
+kwargs: list
+f(**kwargs) ### `argument after \*\* must be a dict with string keys, not 'list\[Any\]'`
+---
+def f(**kwargs) -> int:
+    return 0
+kwargs: dict | list
+f(**kwargs) ### `argument after \*\* must be a dict with string keys, not 'dict\[Any, Any\] \| list\[Any\]'`
+---
+# Wrong element type
+def f(**kwargs: float) -> int:
+    return 0
+kwargs: dict[str, str] | dict[str, float]
+f(**kwargs) ### `in call to 'f\(\)', values of argument after \*\* must be 'float', not 'float \| str'`
+---
+# Wrong type of residual keyword arguments
+def f(x: int, **kwargs: str|float) -> int:
+    return 0
+f(x=1, y=2, z=3) ### `in call to 'f\(\)', residual keyword arguments must be 'float \| str', not 'int'`
+---
+# infer_list_comprehension
+# For clauses must be iterable
+b: list[int]
+d: str
+[a + c for a in b for c in d] ### `:28: comprehension 'for' clause operand must be an iterable, got 'str'`
+---
+b: int
+d: list[int]
+[a + c for a in b for c in d] ### `:17: comprehension 'for' clause operand must be an iterable, got 'int'`
+---
+# If clauses must type-check
+lst: list[str]
+def cond(x: int) -> int: return x
+[x for x in lst if cond(x)] ### `:25: in call to 'cond\(\)', parameter 'x' got value of type 'str', want 'int'`
+---
+# Body must type-check
+lst: list[str]
+[x + 1 for x in lst] ### `:4: operator '\+' cannot be applied to types 'str' and 'int'`
+---
+lst: list[str]
+{x + 3.14 : x for x in lst} ### `:4: operator '\+' cannot be applied to types 'str' and 'float'`
+---
+lst: list[str]
+{x : x + [x] for x in lst} ### `:8: operator '\+' cannot be applied to types 'str' and 'list\[str\]'`
+---
+# def_argument_defaults
+def f(x: int = 42, y: str= '', z = {}): pass
+---
+# The presence of `*` and `*args` offsets the indices of parameters in the def statement and
+# of types in the CallableType. Ensure we support this case.
+def f(x: int = 42, *, y: str = '', z: list[int] = [1, 2]): pass
+---
+def f(x: int = 42, *args: float, y: str = '', z: list[int] = [1, 2]): pass
+---
+def f(x: int = 42, *args: float, y: str = '', z: list[int] = [1, 2], **kwargs: bool): pass
+---
+# Allow list/dict literal defaults (same mechanism as rvalue inference for assignments)
+def f(x: list[int] = [], y: dict[str, float] = {}): pass
+
+def g(x: list[int|float] = [1, 2, 3], y: dict[str|int, int|float] = {"pi": 3.14}): pass
+---
+def f(x: int = 42.0, y: str = 43, *, z: dict = []): pass ### `f\(\): parameter 'x' has default value of type 'float', declares 'int'`
+---
+def f(x: int = 42.0, y: str = 43, *, z: dict = []): pass ### `f\(\): parameter 'y' has default value of type 'int', declares 'str'`
+---
+def f(x: int = 42.0, y: str = 43, *, z: dict = []): pass ### `f\(\): parameter 'z' has default value of type 'list\[Never\]', declares 'dict\[Any, Any\]'`
+---
+# def_return_type
+def f(): pass
+---
+def f(): return 42
+---
+def f() -> int: return 42
+---
+def f() -> None: pass
+---
+def f() -> None: return
+---
+def f() -> int|None:
+    if 2 + 2 == 4:
+        return 42
+---
+def f() -> Never:
+    return [][0]
+---
+def f() -> int|float|str:
+    if 2 + 2 == 4:
+        return 42
+    elif 2.0 + 2.0 == 4.0:
+        return 42.0
+    else:
+        return 'abc'
+---
+# Infer list/dict literal returns (same mechanism as rvalue inference for assignments)
+def f() -> list[int]:
+    return []
+
+def g() -> list[int|float]:
+    return [1, 2, 3]
+
+def h() -> dict[str, int|float]:
+    return {}
+
+def i() -> dict[str|int, int|float]:
+    return {"pi": 3.14}
+---
+def f() -> int:
+    if 2 + 2 == 4: ### `:5: f\(\) declares return type 'int' but may return 'None' implicitly`
+        return 42
+---
+def f() -> None:
+    if 2 + 2 == 4:
+        return 42 ### `:16: f\(\) declares return type 'None' but may return 'int'`
+---
+# def_body_checked_iff_function_uses_type_syntax
+X: int = 42
+def typed() -> int:
+    return X + "abc" ### `operator '\+' cannot be applied to types 'int' and 'str'`
+---
+X: int = 42
+def untyped():
+    # error ignored by static type checker because function is untyped
+    return X + "abc"
+---
+def typed(x):
+    # type syntax in nested lambdas causes outer function to be type-checked.
+    return (lambda x: cast(int, x))(x) + "abc" ### `operator '\+' cannot be applied to types 'int' and 'str'`
+---
+X: int = 42
+def untyped():
+    # type syntax in nested defs does not affect outer function
+    def get_int() -> int:
+        return X
+    # error ignored by static type checker because outer function is untyped
+    return get_int() + "abc"
+---
+X: int = 42
+def untyped():
+    def get_int() -> int:
+        # type syntax in nested typed defs is checked even if the outer def is untyped
+        return X % "abc" ### `:18: operator '%' cannot be applied to types 'int' and 'str'`
+    return get_int() + "def"
+---
+# infer_cast
+# cast expression always checks that its second argument is well-typed
+cast(int, 1 + 'two') ### `operator '\+' cannot be applied to types 'int' and 'str'`
+---
+# if_statement
+# condition
+def _wrapper() -> None:
+    if 12.3 + '45.6' > 0: ### `operator '\+' cannot be applied to types 'float' and 'str'`
+        pass
+---
+# then body
+def _wrapper() -> None:
+    if 1 == 2:
+        123 + '456' ### `operator '\+' cannot be applied to types 'int' and 'str'`
+---
+# else body
+def _wrapper() -> None:
+    if 1 == 2:
+        pass
+    else:
+        '123' + 456 ### `operator '\+' cannot be applied to types 'str' and 'int'`
+---
+# if_statement_in_untyped_code
+# In untyped code, don't type-check the condition or non-def statements in then/else blocks ...
+def _untyped_wrapper():
+    if 1 + "two":   # type error ignored in untyped code
+        3 + "four"  # type error ignored in untyped code
+    else:
+        5 + "six"   # type error ignored in untyped code
+---
+# ... but do recurse into inner typed defs in then/else blocks
+def _untyped_wrapper():
+    if 1 + "two":         # type error ignored in untyped code
+        def typed() -> int:
+            return "abc"  # type error checked in typed innner def ### `:20: typed\(\) declares return type 'int' but may return 'str'`
+---
+def _untyped_wrapper():
+    if 1 + "two":        # type error ignored in untyped code
+        pass
+    else:
+        def typed() -> int:
+            return 3.14  # type error checked in typed innner def ### `:20: typed\(\) declares return type 'int' but may return 'float'`
+---
+# for_statement_operand
+def _wrapper() -> None:
+    for x in [1, 2, 3]:
+        pass
+---
+def _wrapper() -> None:
+    for x in (1, 2, 3):
+        pass
+---
+def _wrapper() -> None:
+    for x in {'a': 'b', 'c': 'd'}:
+        pass
+---
+y: Any
+def _wrapper() -> None:
+    for x in y:
+        pass
+---
+y: Any | list[int]
+def f(x: int) -> None: pass  # to verify type of x
+def _wrapper() -> None:
+    for x in y:
+        f(x)
+---
+# Sequence assignment
+def _wrapper() -> None:
+    for x, y in [(1, 2)]:
+        pass
+---
+def _wrapper() -> None:
+    for x in 42: ### `'for' loop operand must be an iterable, got 'int'`
+        pass
+---
+def _wrapper() -> None:
+    for x, y in [(42,)]: ### `cannot assign type 'tuple\[int\]' to '\(x, y\)'; want 2-element sequence`
+        pass
+---
+# for_statement_operand_with_previously_typed_vars
+def _wrapper() -> None:
+    x: int
+    for x in [1, 2, 3]:
+        pass
+
+    for x in (1, 2, 3):
+        pass
+
+    y: str
+    for y in {'a': 'b', 'c': 'd'}:
+        pass
+
+    z: Any
+    for z in [1, "two", 3.14, None]:
+        pass
+---
+def _wrapper() -> None:
+    x: int
+    for x in [1, "two"]: ### `:9: cannot assign type 'int \| str' to 'x' of type 'int'`
+        pass
+---
+# Sequence assignment
+def _wrapper() -> None:
+    x: int
+    y: str
+    for x, y in [(1, "two")]:
+        pass
+---
+def _wrapper() -> None:
+    x: int
+    for x, y in [("three", 4)]: ### `:9: cannot assign type 'str' to 'x' of type 'int'`
+        pass
+---
+def _wrapper() -> None:
+    x: Any
+    y: str
+    for x, y in [("three", 4)]: ### `:12: cannot assign type 'int' to 'y' of type 'str'`
+        pass
+---
+# for_statement_body
+def _wrapper() -> None:
+    for x in [1, 2, 3]:
+        x + 1
+---
+def _wrapper() -> None:
+    for x in ['a', 'b', 'c']:
+        x + 1 ### `operator '\+' cannot be applied to types 'str' and 'int'`
+---
+# for_statement_in_untyped_code
+# In untyped code, don't type-check the operand or non-def statements in body ...
+def _untyped_wrapper():
+    for x in (1, "two", 3.14):  # type error ignored in untyped code
+        x / "bad"               # type error ignored in untyped code
+---
+# ... but do recurse into inner typed defs in body
+def _untyped_wrapper():
+    for x in (1, "two", 3.14):  # type error ignored in untyped code
+        def typed() -> int:
+            return "abc"        # type error checked in typed innner def ### `:20: typed\(\) declares return type 'int' but may return 'str'`
+---
+# typeAlias_bidirectionallyAssignableToFullyWrittenType
+type int_or_str = int | str
+type int_or[T] = int | T
+
+def foo(a: int | str): pass
+def bar(a: int_or_str): pass
+def baz(a: int_or[str]): pass
+
+x: int_or_str
+y: int | str
+z: int_or[str]
+
+foo(x)
+foo(y)
+foo(z)
+
+bar(x)
+bar(y)
+bar(z)
+
+baz(x)
+baz(y)
+baz(z)
+---
+# end_to_end
+def f(x: int, y: str = "a") -> list[int]:
+    return [x]
+z: list[int] = f(1)
+---
+def f(x: int) -> int:
+    return x
+f("a") ### `in call to 'f\(\)', parameter 'x' got value of type 'str', want 'int'`
+---
+def f(x: int) -> int:
+    pass ### `f\(\) declares return type 'int' but may return 'None' implicitly`
+---
+type Pair[K, V] = tuple[K, V]
+p: Pair[int, str] = (1, "a")
+q: dict[str, int | None] = {}
+---
+# narrowing: a comparison with None narrows the type of a variable (see narrow.go).
+# stop stands for fail, which is not predeclared here.
+stop: Callable[[str], Never]
+
+def f(x: int | None) -> int:
+    if x == None:
+        stop("no x")
+    return x
+---
+def f(x: int | None) -> int:
+    if None != x:
+        return x
+    return 0
+---
+def f(x: int | None) -> int:
+    if not (x == None):
+        return x
+    return 0
+---
+def f(x: int | None) -> int:
+    if x != None:
+        pass
+    else:
+        return 0
+    return x
+---
+def f(x: int | None, y: int | None) -> int:
+    if x == None or y == None:
+        return 0
+    return x + y
+---
+def f(x: int | None) -> int:
+    return x if x != None else 0
+---
+def f(x: int | None) -> bool:
+    return x != None and x > 0
+---
+def f(x: int | None) -> bool:
+    return x == None or x > 0
+---
+def f(x: int | str | None) -> int | str:
+    if x == None:
+        return 0
+    elif x == "":
+        return 1
+    return x
+---
+def f(xs: list[int | None]) -> int:
+    t = 0
+    for x in xs:
+        if x == None:
+            continue
+        t += x
+    return t
+---
+def f(x: int | None) -> int:
+    while x != None:
+        return x
+    return 0
+---
+# narrowing: at top level
+stop: Callable[[str], Never]
+x: int | None = None
+if x == None:
+    stop("no x")
+y: int = x
+---
+# narrowing ends at an assignment, even in a later loop iteration
+def g() -> int | None:
+    return None
+
+def f(x: int | None) -> int:
+    for i in [1, 2, 3]:
+        if x == None:
+            continue
+        a: int = x
+        x = g()
+        b: int = x ### `:9: cannot assign type 'int \| None' to 'b' of type 'int'`
+    return 0
+---
+def f(x: int | None) -> int:
+    for i in [1, 2, 3]:
+        y: int = x ### `:9: cannot assign type 'int \| None' to 'y' of type 'int'`
+        if x == None:
+            return 0
+        x = None
+    return 0
+---
+# narrowing: not if the other branch may assign the variable
+def f(x: int | None, y: int | None) -> int:
+    if x == None:
+        return 0
+    else:
+        x = y
+    return x ### `:12: f\(\) declares return type 'int' but may return 'int \| None'`
+---
+# narrowing: not if the branch can complete normally
+def f(x: int | None) -> int:
+    if x == None:
+        pass
+    return x ### `:12: f\(\) declares return type 'int' but may return 'int \| None'`
+---
+# narrowing: not beyond the enclosing block
+def f(x: int | None, c: bool) -> int:
+    if c:
+        if x == None:
+            return 0
+    return x ### `:12: f\(\) declares return type 'int' but may return 'int \| None'`
+---
+# narrowing: not within nested functions, which may run later
+def f(x: int | None) -> int:
+    if x == None:
+        return 0
+    def g() -> int:
+        return x ### `:16: g\(\) declares return type 'int' but may return 'int \| None'`
+    h = lambda: x + 1 ### `:19: operator '\+' cannot be applied to types 'int \| None' and 'int'`
+    return g()
+---
+# narrowing: only to exclude None
+def f(x: int | None) -> int:
+    if x != None:
+        return 0
+    return x ### `:12: f\(\) declares return type 'int' but may return 'int \| None'`
+---
+def f(x: int | None, xs: list[int]) -> int:
+    for _ in xs:
+        if x == None:
+            return 0
+    return x ### `:12: f\(\) declares return type 'int' but may return 'int \| None'`

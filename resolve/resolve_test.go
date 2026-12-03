@@ -23,6 +23,8 @@ func getOptions(src string) *syntax.FileOptions {
 		GlobalReassign:    option(src, "globalreassign"),
 		LoadBindsGlobally: option(src, "loadbindsglobally"),
 		Recursion:         option(src, "recursion"),
+		TypeSyntax:        option(src, "typesyntax"),
+		StaticTypeCheck:   option(src, "statictypecheck"),
 	}
 }
 
@@ -31,7 +33,13 @@ func option(chunk, name string) bool {
 }
 
 func TestResolve(t *testing.T) {
-	filename := starlarktest.DataFile("resolve", "testdata/resolve.star")
+	for _, file := range []string{"testdata/resolve.star", "testdata/types.star"} {
+		testResolveFile(t, file)
+	}
+}
+
+func testResolveFile(t *testing.T, file string) {
+	filename := starlarktest.DataFile("resolve", file)
 	for _, chunk := range chunkedfile.Read(filename, t) {
 		// A chunk may set options by containing e.g. "option:recursion".
 		opts := getOptions(chunk.Source)
@@ -89,4 +97,10 @@ func TestLambdaVarargsAndKwargsSet(t *testing.T) {
 
 func isPredeclared(name string) bool { return name == "M" }
 
-func isUniversal(name string) bool { return name == "U" || name == "float" }
+func isUniversal(name string) bool {
+	switch name {
+	case "U", "float", "int", "str", "list", "dict", "Any":
+		return true
+	}
+	return false
+}

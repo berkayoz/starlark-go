@@ -46,6 +46,7 @@ func (opts *FileOptions) Parse(filename string, src any, mode Mode) (f *File, er
 	if err != nil {
 		return nil, err
 	}
+	in.typeSyntax = opts.TypeSyntax
 	p := parser{options: opts, in: in}
 	defer p.in.recover(&err)
 
@@ -79,6 +80,7 @@ func (opts *FileOptions) ParseCompoundStmt(filename string, readline func() ([]b
 		return nil, err
 	}
 
+	in.typeSyntax = opts.TypeSyntax
 	p := parser{options: opts, in: in}
 	defer p.in.recover(&err)
 
@@ -117,6 +119,7 @@ func (opts *FileOptions) ParseExpr(filename string, src any, mode Mode) (expr Ex
 	if err != nil {
 		return nil, err
 	}
+	in.typeSyntax = opts.TypeSyntax
 	p := parser{options: opts, in: in}
 	defer p.in.recover(&err)
 
@@ -144,6 +147,8 @@ type parser struct {
 	tok     Token
 	tokval  tokenValue
 	depth   int
+
+	insideTypeExpr bool // parsing a type expression; permits '...'
 }
 
 // enter increments the depth and checks the recursion limit.
@@ -201,22 +206,186 @@ func (p *parser) parseStmt(stmts []Stmt) []Stmt {
 	return p.parseSimpleStmt(stmts, true)
 }
 
+// def_stmt = DEF IDENT [type_params] '(' params ')' ['->' type_expr] ':' suite
 func (p *parser) parseDefStmt() Stmt {
 	defpos := p.nextToken() // consume DEF
 	id := p.parseIdent()
+	typeParams := p.parseOptionalTypeParams()
 	lparen := p.consume(LPAREN)
-	params := p.parseParams()
+	params, paramTypes := p.parseParams(true)
 	rparen := p.consume(RPAREN)
+	var arrow Position
+	var resultType Expr
+	if p.tok == ARROW {
+		p.checkTypeSyntax(p.tokval.pos)
+		arrow = p.nextToken()
+		resultType = p.parseTypeExprWithFallback()
+	} else if p.tok == MINUS && !p.options.TypeSyntax {
+		// Without type syntax, '->' scans as MINUS GT.
+		p.checkTypeSyntax(p.tokval.pos)
+	}
 	p.consume(COLON)
 	body := p.parseSuite()
 	return &DefStmt{
-		Def:    defpos,
-		Name:   id,
-		Lparen: lparen,
-		Params: params,
-		Rparen: rparen,
-		Body:   body,
+		Def:        defpos,
+		Name:       id,
+		Lparen:     lparen,
+		Params:     params,
+		Rparen:     rparen,
+		Body:       body,
+		TypeParams: typeParams,
+		ParamTypes: paramTypes,
+		Arrow:      arrow,
+		ResultType: resultType,
 	}
+}
+
+// checkTypeSyntax reports an error at pos if type syntax is not enabled.
+func (p *parser) checkTypeSyntax(pos Position) {
+	if !p.options.TypeSyntax {
+		p.in.error(pos, "type annotations are disallowed")
+	}
+}
+
+// type_params = ['[' IDENT {',' IDENT} [','] ']']
+//
+// As in Python, the type parameter names must be distinct.
+func (p *parser) parseOptionalTypeParams() []*Ident {
+	if p.tok != LBRACK {
+		return nil
+	}
+	p.checkTypeSyntax(p.tokval.pos)
+	p.nextToken()
+	var params []*Ident
+	seen := make(map[string]bool)
+	for {
+		pos := p.tokval.pos
+		id := p.parseIdent()
+		if seen[id.Name] {
+			p.in.error(pos, "duplicate type parameter")
+		}
+		seen[id.Name] = true
+		params = append(params, id)
+		if p.tok != COMMA {
+			break
+		}
+		p.nextToken()
+		if p.tok == RBRACK {
+			break
+		}
+	}
+	p.consume(RBRACK)
+	return params
+}
+
+// parseTypeExprWithFallback parses a type expression, or, if
+// FileOptions.TolerateInvalidTypes is set (and type checking is not
+// enabled), an arbitrary expression other than an unparenthesized
+// tuple.
+func (p *parser) parseTypeExprWithFallback() Expr {
+	saved := p.insideTypeExpr
+	p.insideTypeExpr = true
+	defer func() { p.insideTypeExpr = saved }()
+	if p.options.tolerateInvalidTypes() {
+		return p.parseTest()
+	}
+	return p.parseTypeExpr()
+}
+
+// type_expr = type_atom {'|' type_atom} .
+// type_atom = IDENT [type_args] .
+func (p *parser) parseTypeExpr() Expr {
+	p.enter()
+	defer p.leave()
+
+	if p.tok != IDENT {
+		p.in.errorf(p.tokval.pos, "got %#v, expected a type", p.tok)
+	}
+	x := p.parseTypeAtom()
+	for p.tok == PIPE {
+		pos := p.nextToken()
+		if p.tok != IDENT {
+			p.in.errorf(p.tokval.pos, "got %#v, expected a type", p.tok)
+		}
+		y := p.parseTypeAtom()
+		x = &BinaryExpr{X: x, OpPos: pos, Op: PIPE, Y: y}
+	}
+	return x
+}
+
+func (p *parser) parseTypeAtom() Expr {
+	id := p.parseIdent()
+	if p.tok != LBRACK {
+		return id
+	}
+	// type_args = '[' type_arg {',' type_arg} ']' .
+	lbrack := p.nextToken()
+	args := []Expr{p.parseTypeArg()}
+	for p.tok != RBRACK && p.tok != EOF {
+		p.consume(COMMA)
+		args = append(args, p.parseTypeArg())
+	}
+	rbrack := p.consume(RBRACK)
+	return &TypeApplyExpr{Fn: id, Lbrack: lbrack, Args: args, Rbrack: rbrack}
+}
+
+// type_arg = type_expr | type_list | type_dict | '(' ')' | STRING | '...' .
+// type_list = '[' [type_arg {',' type_arg} [',']] ']' .
+// type_dict = '{' [STRING ':' type_arg {',' STRING ':' type_arg} [',']] '}' .
+func (p *parser) parseTypeArg() Expr {
+	p.enter()
+	defer p.leave()
+
+	switch p.tok {
+	case LBRACK:
+		lbrack := p.nextToken()
+		var elems []Expr
+		for p.tok != RBRACK && p.tok != EOF {
+			elems = append(elems, p.parseTypeArg())
+			if p.tok != COMMA {
+				break
+			}
+			p.nextToken()
+		}
+		rbrack := p.consume(RBRACK)
+		return &ListExpr{Lbrack: lbrack, List: elems, Rbrack: rbrack}
+
+	case LBRACE:
+		lbrace := p.nextToken()
+		var entries []Expr
+		for p.tok != RBRACE && p.tok != EOF {
+			if p.tok != STRING {
+				p.in.errorf(p.tokval.pos, "got %#v, want string literal", p.tok)
+			}
+			key := p.parsePrimary()
+			colon := p.consume(COLON)
+			value := p.parseTypeArg()
+			entries = append(entries, &DictEntry{Key: key, Colon: colon, Value: value})
+			if p.tok != COMMA {
+				break
+			}
+			p.nextToken()
+		}
+		rbrace := p.consume(RBRACE)
+		return &DictExpr{Lbrace: lbrace, List: entries, Rbrace: rbrace}
+
+	case LPAREN: // the empty tuple ()
+		lparen := p.nextToken()
+		rparen := p.consume(RPAREN)
+		return &TupleExpr{Lparen: lparen, Rparen: rparen}
+
+	case STRING:
+		return p.parsePrimary()
+
+	case ELLIPSIS:
+		pos := p.nextToken()
+		return &Ellipsis{Pos: pos}
+
+	case IDENT:
+		return p.parseTypeExpr()
+	}
+	p.in.errorf(p.tokval.pos, "got %#v, expected a type argument", p.tok)
+	panic("unreachable")
 }
 
 func (p *parser) parseIfStmt() Stmt {
@@ -349,12 +518,46 @@ func (p *parser) parseSmallStmt() Stmt {
 
 	// Assignment
 	x := p.parseExpr(false)
+
+	// Type alias: 'type' IDENT [type_params] '=' type_expr.
+	// This is the only context in which an identifier may be
+	// immediately followed by another; the first is the soft
+	// keyword 'type'.
+	if id, ok := x.(*Ident); ok && id.Name == "type" && p.tok == IDENT {
+		p.checkTypeSyntax(id.NamePos)
+		name := p.parseIdent()
+		params := p.parseOptionalTypeParams()
+		eq := p.consume(EQ)
+		value := p.parseTypeExprWithFallback()
+		return &TypeAliasStmt{TypePos: id.NamePos, Name: name, Params: params, Eq: eq, Value: value}
+	}
+
+	// Optional type annotation, for a var declaration or assignment.
+	var colon Position
+	var typ Expr
+	if p.tok == COLON {
+		p.checkTypeSyntax(p.tokval.pos)
+		colon = p.nextToken()
+		typ = p.parseTypeExprWithFallback()
+		if _, ok := x.(*Ident); !ok {
+			p.in.error(colon, "type annotations must have a single identifier on the left-hand side")
+		}
+	}
+
 	switch p.tok {
 	case EQ, PLUS_EQ, MINUS_EQ, STAR_EQ, SLASH_EQ, SLASHSLASH_EQ, PERCENT_EQ, AMP_EQ, PIPE_EQ, CIRCUMFLEX_EQ, LTLT_EQ, GTGT_EQ:
 		op := p.tok
+		if typ != nil && op != EQ {
+			p.in.error(colon, "type annotations not allowed on augmented assignment statements")
+		}
 		pos := p.nextToken() // consume op
 		rhs := p.parseExpr(false)
-		return &AssignStmt{OpPos: pos, Op: op, LHS: x, RHS: rhs}
+		return &AssignStmt{OpPos: pos, Op: op, LHS: x, RHS: rhs, Colon: colon, Type: typ}
+	}
+
+	if typ != nil {
+		// Var statement.
+		return &VarStmt{Name: x.(*Ident), Colon: colon, Type: typ}
 	}
 
 	// Expression statement (e.g. function call, doc string).
@@ -481,8 +684,21 @@ func (p *parser) consume(t Token) Position {
 //	*Unary{Op: STAR}                                *
 //	*Unary{Op: STAR, X: *Ident}                     *args
 //	*Unary{Op: STARSTAR, X: *Ident}                 **kwargs
-func (p *parser) parseParams() []Expr {
-	var params []Expr
+//
+// If def is set, the parameters belong to a def statement and
+// may have type annotations; types is either nil or parallel to params.
+func (p *parser) parseParams(def bool) (params, types []Expr) {
+	// annot parses the optional type annotation of a parameter.
+	annotated := false
+	annot := func() Expr {
+		if !def || p.tok != COLON {
+			return nil
+		}
+		p.checkTypeSyntax(p.tokval.pos)
+		p.nextToken()
+		annotated = true
+		return p.parseTypeExprWithFallback()
+	}
 	for p.tok != RPAREN && p.tok != COLON && p.tok != EOF {
 		if len(params) > 0 {
 			p.consume(COMMA)
@@ -504,12 +720,18 @@ func (p *parser) parseParams() []Expr {
 				Op:    op,
 				X:     x,
 			})
+			var t Expr
+			if x != nil {
+				t = annot()
+			}
+			types = append(types, t)
 			continue
 		}
 
-		// IDENT
-		// IDENT = test
+		// IDENT [: type]
+		// IDENT [: type] = test
 		id := p.parseIdent()
+		types = append(types, annot())
 		if p.tok == EQ { // default value
 			eq := p.nextToken()
 			dflt := p.parseTest()
@@ -519,12 +741,14 @@ func (p *parser) parseParams() []Expr {
 				Op:    EQ,
 				Y:     dflt,
 			})
-			continue
+		} else {
+			params = append(params, id)
 		}
-
-		params = append(params, id)
 	}
-	return params
+	if !annotated {
+		types = nil
+	}
+	return params, types
 }
 
 // parseExpr parses an expression, possible consisting of a
@@ -604,7 +828,7 @@ func (p *parser) parseLambda(allowCond bool) Expr {
 	lambda := p.nextToken()
 	var params []Expr
 	if p.tok != COLON {
-		params = p.parseParams()
+		params, _ = p.parseParams(false)
 	}
 	p.consume(COLON)
 
@@ -895,6 +1119,39 @@ func (p *parser) parsePrimary() Expr {
 			Op:    tok,
 			X:     x,
 		}
+
+	case CAST:
+		// cast_expr = 'cast' '(' type_expr ',' test [','] ')'
+		cast := p.nextToken()
+		lparen := p.consume(LPAREN)
+		typ := p.parseTypeExprWithFallback()
+		p.consume(COMMA)
+		x := p.parseTest()
+		if p.tok == COMMA {
+			p.nextToken()
+		}
+		rparen := p.consume(RPAREN)
+		return &CastExpr{Cast: cast, Lparen: lparen, Type: typ, X: x, Rparen: rparen}
+
+	case ISINSTANCE:
+		// isinstance_expr = 'isinstance' '(' test ',' type_expr [','] ')'
+		pos := p.nextToken()
+		lparen := p.consume(LPAREN)
+		x := p.parseTest()
+		p.consume(COMMA)
+		typ := p.parseTypeExprWithFallback()
+		if p.tok == COMMA {
+			p.nextToken()
+		}
+		rparen := p.consume(RPAREN)
+		return &IsInstanceExpr{IsInstance: pos, Lparen: lparen, X: x, Type: typ, Rparen: rparen}
+
+	case ELLIPSIS:
+		if !p.insideTypeExpr {
+			p.in.error(p.tokval.pos, "ellipsis ('...') is not allowed outside type expressions")
+		}
+		pos := p.nextToken()
+		return &Ellipsis{Pos: pos}
 	}
 
 	// Report start pos of final token as it may be a NEWLINE (#532).

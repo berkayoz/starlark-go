@@ -1,0 +1,90 @@
+package types_test
+
+// Helpers for checker_test.go.
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+
+	"go.starlark.net/types"
+)
+
+// joinLines joins lines with newlines.
+func joinLines(lines ...string) string { return strings.Join(lines, "\n") }
+
+// fooType is an application-defined type, Foo[T] or MutableFoo[T],
+// having a single field 'f' of type T, which is settable if mutable.
+// Instances are interned so that they can be compared with ==.
+type fooType struct {
+	types.Base
+	field   types.Type
+	mutable bool
+	supers  []types.Type
+}
+
+var (
+	fooMu    sync.Mutex
+	fooTypes = map[fooKey]*fooType{}
+)
+
+type fooKey struct {
+	field   types.Type
+	mutable bool
+}
+
+func newFooType(field types.Type, mutable bool) types.Type {
+	fooMu.Lock()
+	defer fooMu.Unlock()
+	k := fooKey{field, mutable}
+	if f, ok := fooTypes[k]; ok {
+		return f
+	}
+	f := &fooType{
+		field:   field,
+		mutable: mutable,
+		supers:  []types.Type{types.Struct(map[string]types.Type{"f": field})},
+	}
+	fooTypes[k] = f
+	return f
+}
+
+func (f *fooType) String() string {
+	if f.mutable {
+		return fmt.Sprintf("MutableFoo[%s]", f.field)
+	}
+	return fmt.Sprintf("Foo[%s]", f.field)
+}
+
+func (f *fooType) Field(name string, ctx types.Context) types.Type {
+	if name == "f" {
+		return f.field
+	}
+	return nil
+}
+
+func (f *fooType) Supertypes(ctx types.Context) []types.Type { return f.supers }
+func (f *fooType) SetFieldable() bool                        { return f.mutable }
+
+// useFooModule predeclares the type constructors Foo, MutableFoo, and struct.
+func useFooModule(h *harness) {
+	h.module.predeclared = map[string]types.Constructor{
+		"struct":     types.StructConstructor,
+		"Foo":        types.WrapFunc1("Foo", func(t types.Type) types.Type { return newFooType(t, false) }),
+		"MutableFoo": types.WrapFunc1("MutableFoo", func(t types.Type) types.Type { return newFooType(t, true) }),
+	}
+}
+
+// typedExports is a LoadableModule whose exports have the specified types.
+type typedExports map[string]types.Type
+
+func (m typedExports) HasExport(name string) bool { _, ok := m[name]; return ok }
+func (m typedExports) Exports() []string {
+	var names []string
+	for k := range m {
+		names = append(names, k)
+	}
+	return names
+}
+func (m typedExports) ExportType(name string) types.Type               { return m[name] }
+func (m typedExports) ExportConstructor(name string) types.Constructor { return nil }

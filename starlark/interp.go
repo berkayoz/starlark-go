@@ -68,6 +68,12 @@ func (fn *Function) CallInternal(thread *Thread, args Tuple, kwargs []Tuple) (Va
 	if err != nil {
 		return nil, thread.evalError(err)
 	}
+	dynamicTypeCheck := f.Type != nil && f.Prog.DynamicTypeCheck
+	if dynamicTypeCheck {
+		if err := checkArgs(fn, locals); err != nil {
+			return nil, thread.evalError(err)
+		}
+	}
 
 	// Check cancellation and increment steps on entry.
 	// (Needed for recursive CALLs.)
@@ -570,11 +576,17 @@ loop:
 			n := len(tuple) - len(funcode.FreeVars)
 			defaults := tuple[:n:n]
 			freevars := tuple[n:]
-			stack[sp-1] = &Function{
+			newfn := &Function{
 				funcode:  funcode,
 				module:   fn.module,
 				defaults: defaults,
 				freevars: freevars,
+			}
+			stack[sp-1] = newfn
+			if funcode.Type != nil && funcode.Prog.DynamicTypeCheck {
+				if err = checkDefaults(newfn); err != nil {
+					break loop
+				}
 			}
 
 		case compile.LOAD:
@@ -681,13 +693,16 @@ loop:
 			sp++
 
 		case compile.UNIVERSAL:
-			stack[sp] = Universe[f.Prog.Names[arg]]
+			stack[sp] = universeLookup(f.Prog.Names[arg])
 			sp++
 
 		default:
 			err = fmt.Errorf("unimplemented: %s", op)
 			break loop
 		}
+	}
+	if err == nil && dynamicTypeCheck {
+		err = checkResult(fn, result)
 	}
 	// (deferred cleanup runs here)
 	return result, err

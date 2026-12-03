@@ -28,8 +28,55 @@ type FileOptions struct {
 	GlobalReassign    bool // allow reassignment to top-level names
 	LoadBindsGlobally bool // load creates global not file-local bindings (deprecated)
 
+	// Type syntax (experimental). These options follow the
+	// experimental type system of the Bazel (Java) implementation
+	// of Starlark; see https://github.com/bazelbuild/bazel/issues/27370.
+	// The language is unstable and may change incompatibly.
+	//
+	// TypeSyntax permits type annotations on def parameters and
+	// results, on assignments, and in var declarations (x: T),
+	// type alias statements (type T = ...), and the cast(T, x)
+	// expression. Unless type checking is also enabled, annotations
+	// are parsed but otherwise ignored. It also makes cast and
+	// isinstance keywords; isinstance(x, T) is parsed, but not yet
+	// supported, so the resolver rejects it.
+	//
+	// TolerateInvalidTypes permits type expressions to be any
+	// expression (except an unparenthesized tuple), rather than
+	// requiring the restricted type grammar. This aids forward
+	// compatibility but yields an AST unsuitable for type checking.
+	// It has no effect unless TypeSyntax is set, and is ignored
+	// if StaticTypeCheck or DynamicTypeCheck is set.
+	//
+	// StaticTypeCheck causes the type annotations of the file to be
+	// statically checked (by package [go.starlark.net/types])
+	// before execution. It implies that names within type
+	// expressions are resolved.
+	//
+	// DynamicTypeCheck causes the arguments, default values, and
+	// results of calls to functions with annotated signatures to be
+	// checked against their declared types at run time. It implies
+	// that names within type expressions are resolved.
+	TypeSyntax           bool
+	TolerateInvalidTypes bool
+	StaticTypeCheck      bool
+	DynamicTypeCheck     bool
+
 	// compiler
 	Recursion bool // disable recursion check for functions in this file
+}
+
+// ResolveTypes reports whether the names within type expressions
+// should be resolved (and type annotations given meaning), which is
+// required for any form of type checking.
+func (opts *FileOptions) ResolveTypes() bool {
+	return opts.TypeSyntax && (opts.StaticTypeCheck || opts.DynamicTypeCheck)
+}
+
+// tolerateInvalidTypes reports whether the parser should accept
+// arbitrary expressions in place of type expressions.
+func (opts *FileOptions) tolerateInvalidTypes() bool {
+	return opts.TolerateInvalidTypes && !opts.ResolveTypes()
 }
 
 // TODO(adonovan): provide a canonical flag parser for FileOptions.

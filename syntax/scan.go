@@ -78,6 +78,8 @@ const (
 	LTLT_EQ       // <<=
 	GTGT_EQ       // >>=
 	STARSTAR      // **
+	ARROW         // ->  (type syntax only)
+	ELLIPSIS      // ... (type syntax only)
 
 	// Keywords
 	AND
@@ -97,6 +99,10 @@ const (
 	PASS
 	RETURN
 	WHILE
+
+	// Keywords only when FileOptions.TypeSyntax is enabled.
+	CAST
+	ISINSTANCE
 
 	// Reserved words (following Python); unused in Starlark
 
@@ -126,7 +132,7 @@ func (tok Token) String() string { return tokenNames[tok] }
 // GoString is like String but quotes punctuation tokens.
 // Use Sprintf("%#v", tok) when constructing error messages.
 func (tok Token) GoString() string {
-	if tok >= PLUS && tok <= STARSTAR {
+	if tok >= PLUS && tok <= ELLIPSIS {
 		return "'" + tokenNames[tok] + "'"
 	}
 	return tokenNames[tok]
@@ -183,6 +189,8 @@ var tokenNames = [...]string{
 	LTLT_EQ:       "<<=",
 	GTGT_EQ:       ">>=",
 	STARSTAR:      "**",
+	ARROW:         "->",
+	ELLIPSIS:      "...",
 	AND:           "and",
 	BREAK:         "break",
 	CONTINUE:      "continue",
@@ -200,6 +208,8 @@ var tokenNames = [...]string{
 	PASS:          "pass",
 	RETURN:        "return",
 	WHILE:         "while",
+	CAST:          "cast",
+	ISINSTANCE:    "isinstance",
 
 	// Reserved words (following Python); unused in Starlark
 
@@ -291,6 +301,7 @@ type scanner struct {
 	dents          int       // number of saved INDENT (>0) or OUTDENT (<0) tokens to return
 	lineStart      bool      // after NEWLINE; convert spaces to indentation tokens
 	keepComments   bool      // accumulate comments in slice
+	typeSyntax     bool      // recognize type syntax tokens (->, ..., cast, isinstance)
 	lineComments   []Comment // list of full line comments (if keepComments)
 	suffixComments []Comment // list of suffix comments (if keepComments)
 
@@ -704,6 +715,14 @@ start:
 		if k, ok := keywordToken[val.raw]; ok {
 			return k
 		}
+		if sc.typeSyntax {
+			switch val.raw {
+			case "cast":
+				return CAST
+			case "isinstance":
+				return ISINSTANCE
+			}
+		}
 
 		return IDENT
 	}
@@ -814,6 +833,10 @@ start:
 		case '+':
 			return PLUS
 		case '-':
+			if sc.typeSyntax && sc.peekRune() == '>' {
+				sc.readRune()
+				return ARROW
+			}
 			return MINUS
 		case '/':
 			if sc.peekRune() == '/' {
@@ -962,10 +985,16 @@ func (sc *scanner) scanNumber(val *tokenValue, c rune) Token {
 	fraction, exponent := false, false
 
 	if c == '.' {
-		// dot or start of fraction
+		// dot or ellipsis or start of fraction
 		sc.readRune()
 		c = sc.peekRune()
 		if !isdigit(c) {
+			if sc.typeSyntax && c == '.' && len(sc.rest) > 1 && sc.rest[1] == '.' {
+				sc.readRune()
+				sc.readRune()
+				sc.endToken(val)
+				return ELLIPSIS
+			}
 			sc.endToken(val)
 			return DOT
 		}
