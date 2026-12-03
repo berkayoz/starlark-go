@@ -781,6 +781,29 @@ func (t *StructType) AssignableFrom(t2 Type, ctx Context) bool {
 	return true
 }
 
+// Binary implements struct + struct, as supported by the struct values
+// of package starlarkstruct: the result has the fields of both
+// operands, those of the right operand taking precedence.
+func (t *StructType) Binary(op syntax.Token, that Type, thisLeft bool) Type {
+	y, ok := that.(*StructType)
+	if op != syntax.PLUS || !ok {
+		return nil
+	}
+	x := t
+	if !thisLeft {
+		x, y = y, x
+	}
+	fields := make(map[string]Type, len(x.fields)+len(y.fields))
+	for name, ft := range x.fields {
+		if y.partial {
+			ft = Any // y may have a field of this name, of any type
+		}
+		fields[name] = ft
+	}
+	maps.Copy(fields, y.fields)
+	return mkStruct(fields, x.partial || y.partial)
+}
+
 func (t *StructType) String() string {
 	if t == AnyStruct {
 		return "struct"

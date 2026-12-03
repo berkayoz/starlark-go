@@ -1209,3 +1209,15 @@ c3: Collection[int] = bag
 st: struct[{"kind": str}] = obj
 s2: Sequence[int] = bag ### `cannot assign type 'IntBag' to 's2' of type 'Sequence\[int\]'`
 d: dict[str, Any] = obj ### `cannot assign type 'Obj' to 'd' of type 'dict\[str, Any\]'`
+---
+# struct_plus option:foo
+# struct + struct has the fields of both, the right operand's taking precedence.
+a: struct[{"x": int, "y": str}]
+b: struct[{"y": int}]
+c: struct[{"x": int, "y": int}] = a + b
+c = b + a ### `cannot assign type 'struct\[{"x": int, "y": str}\]' to 'c' of type 'struct\[{"x": int, "y": int}\]'`
+p: struct[{"z": str}, ...]
+d: struct[{"x": Any, "y": Any, "z": str}, ...] = a + p
+e: struct[{"x": int}] = a + p
+f: struct[{"x": int}] = p + a
+a + 1 ### `operator '\+' cannot be applied to types 'struct\[{"x": int, "y": str}\]' and 'int'`

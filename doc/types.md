@@ -176,6 +176,16 @@ implementation (see `starlark/builtin_signatures.go`).
   the type of `x["k"]` for each constant string key, like the fields of
   a struct (for example, `obj["spec"]` may have the type of the field
   `spec`); an unknown constant key is an error only if the type says so.
+- Values implementing `starlark.TypedStruct`, such as the structs and
+  modules of package `starlarkstruct`, have the total struct type of
+  their fields (`struct[{"a": int}]` for `struct(a = 1)`). The type is
+  computed only when requested, and a dynamic check of such a value
+  against a struct type examines only the fields that the type names,
+  so it is cheap even for large structs. (An application that
+  predeclares the `struct` function may make it also the type
+  constructor `struct` by implementing `TypeConstructorValue` with
+  `types.StructConstructor`.) `struct + struct` has the fields of both
+  operands, those of the right operand taking precedence.
 - `starlark.NewTypedBuiltin(name, fn, t)` creates a built-in function
   with the declared callable type `t`, which static checking uses for
   calls to it (for example, when it is predeclared or loaded); methods
@@ -198,6 +208,8 @@ implementation (see `starlark/builtin_signatures.go`).
   performed.
 - Bazel-specific types (providers, `Label`, `select`, rule attributes)
   are absent; Go's `bytes` type and its methods are added.
+- The values of `starlarkstruct` (structs and modules) have struct
+  types, and `struct + struct` is permitted.
 - Application-defined types may be collections, through their
   `Mapping`, `Sequence`, or `Collection` supertypes, and may give
   specific types to constant string keys (`types.HasConstIndex`).

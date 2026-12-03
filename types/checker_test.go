@@ -1050,3 +1050,16 @@ func TestCheckerLoadConstructor(t *testing.T) {
 		    return f("http")
 	`)
 }
+
+func TestCheckerInferStructPlus(t *testing.T) {
+	h := newHarness(t)
+	useFooModule(h)
+	decls := `a: struct[{"x": int, "y": str}]; b: struct[{"y": int}]; p: struct[{"z": str}, ...]`
+	runInferTests(t, h, []inferTest{
+		{"a + b", decls, types.Struct(map[string]types.Type{"x": types.Int, "y": types.Int})},
+		{"b + a", decls, types.Struct(map[string]types.Type{"x": types.Int, "y": types.Str})},
+		// A partial right operand may override any field of the left.
+		{"a + p", decls, types.PartialStruct(map[string]types.Type{"x": types.Any, "y": types.Any, "z": types.Str})},
+		{"p + a", decls, types.PartialStruct(map[string]types.Type{"x": types.Int, "y": types.Str, "z": types.Str})},
+	})
+}

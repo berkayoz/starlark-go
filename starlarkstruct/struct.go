@@ -29,6 +29,7 @@ import (
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
+	"go.starlark.net/types"
 )
 
 // Make is the implementation of a built-in function that instantiates
@@ -119,8 +120,10 @@ type entry struct {
 }
 
 var (
-	_ starlark.HasAttrs  = (*Struct)(nil)
-	_ starlark.HasBinary = (*Struct)(nil)
+	_ starlark.HasAttrs    = (*Struct)(nil)
+	_ starlark.HasBinary   = (*Struct)(nil)
+	_ starlark.TypedValue  = (*Struct)(nil)
+	_ starlark.TypedStruct = (*Struct)(nil)
 )
 
 // ToStringDict adds a name/value entry to d for each field of the struct.
@@ -211,6 +214,21 @@ func (x *Struct) Binary(op syntax.Token, y starlark.Value, side starlark.Side) (
 
 // Attr returns the value of the specified field.
 func (s *Struct) Attr(name string) (starlark.Value, error) {
+	if v, ok := s.StructField(name); ok {
+		return v, nil
+	}
+
+	var ctor string
+	if s.constructor != Default {
+		ctor = s.constructor.String() + " "
+	}
+	return nil, starlark.NoSuchAttrError(
+		fmt.Sprintf("%sstruct has no .%s attribute", ctor, name))
+}
+
+// StructField returns the value of the specified field,
+// and reports whether there is such a field.
+func (s *Struct) StructField(name string) (starlark.Value, bool) {
 	// Binary search the entries.
 	// This implementation is a specialization of
 	// sort.Search that avoids dynamic dispatch.
@@ -225,16 +243,20 @@ func (s *Struct) Attr(name string) (starlark.Value, error) {
 		}
 	}
 	if i < n && s.entries[i].name == name {
-		return s.entries[i].value, nil
+		return s.entries[i].value, true
 	}
-
-	var ctor string
-	if s.constructor != Default {
-		ctor = s.constructor.String() + " "
-	}
-	return nil, starlark.NoSuchAttrError(
-		fmt.Sprintf("%sstruct has no .%s attribute", ctor, name))
+	return nil, false
 }
+
+// StructFields returns an iterator over the names and values of the
+// fields of the struct, like Entries.
+func (s *Struct) StructFields() iter.Seq2[string, starlark.Value] { return s.Entries() }
+
+// StarlarkType returns the static type of the struct: the total struct
+// type of its fields, struct[{"f": T, ...}], where T is the type of
+// the value of field f. It is computed only when requested. (The type
+// does not depend on the struct's constructor.)
+func (s *Struct) StarlarkType() types.Type { return starlark.StarlarkType(s) }
 
 func (s *Struct) Len() int { return len(s.entries) }
 

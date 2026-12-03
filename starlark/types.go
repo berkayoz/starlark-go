@@ -10,6 +10,7 @@ package starlark
 
 import (
 	"fmt"
+	"iter"
 	"log"
 	"slices"
 	"sort"
@@ -27,6 +28,25 @@ import (
 type TypedValue interface {
 	Value
 	StarlarkType() types.Type
+}
+
+// A TypedStruct is a value whose static type is the total struct type
+// of its fields, struct[{"f": T, ...}], where T is the type of the value
+// of field f; for example, a starlarkstruct.Struct.
+//
+// [StarlarkType] computes the type of a TypedStruct from its fields,
+// only when it is needed, regardless of any StarlarkType method.
+// A dynamic type check of a TypedStruct against a struct type
+// examines only the fields named by that type, so it is cheap even for
+// a struct with many fields.
+type TypedStruct interface {
+	Value
+	// StructFields returns an iterator over the names and values of
+	// the fields.
+	StructFields() iter.Seq2[string, Value]
+	// StructField returns the value of the named field, and reports
+	// whether there is such a field.
+	StructField(name string) (Value, bool)
 }
 
 // A TypeConstructorValue is a value that may be used within a type
@@ -181,6 +201,15 @@ func starlarkType(x Value, depth int) types.Type {
 		return x.StarlarkType()
 	case *Builtin:
 		return x.StarlarkType()
+	case TypedStruct: // (before TypedValue)
+		var fields map[string]types.Type
+		for name, v := range x.StructFields() {
+			if fields == nil {
+				fields = make(map[string]types.Type)
+			}
+			fields[name] = starlarkType(v, depth+1)
+		}
+		return types.Struct(fields)
 	case TypedValue:
 		return x.StarlarkType()
 	}
@@ -514,6 +543,17 @@ func isInstance(x Value, t types.Type) bool {
 	if t == types.Any || t == types.Object {
 		return true
 	}
+	if s, ok := x.(TypedStruct); ok {
+		// Check only the fields that a wanted struct type names,
+		// without computing the type of the whole struct.
+		// (If this fails, the general check below decides, for
+		// example if t is a union with another kind of type.)
+		for _, u := range types.Unfold(t) {
+			if st, ok := u.(*types.StructType); ok && structIsInstance(s, st) {
+				return true
+			}
+		}
+	}
 	if shallow := shallowType(x); shallow != nil {
 		if !types.AssignableFrom(t, shallow, TypeContext()) {
 			return false // e.g. a list where a str is wanted
@@ -525,6 +565,18 @@ func isInstance(x Value, t types.Type) bool {
 		}
 	}
 	return types.AssignableFrom(t, StarlarkType(x), TypeContext())
+}
+
+// structIsInstance reports whether the struct type t is assignable
+// from the type of the struct value s (see [types.StructType]).
+func structIsInstance(s TypedStruct, t *types.StructType) bool {
+	for _, name := range t.FieldNames() {
+		v, ok := s.StructField(name)
+		if !ok || !isInstance(v, t.Field(name, nil)) {
+			return false
+		}
+	}
+	return true
 }
 
 // shallowType returns the type of collection x with its element
