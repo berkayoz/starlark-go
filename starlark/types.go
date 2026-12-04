@@ -300,8 +300,11 @@ type typeContext struct {
 }
 
 func (c *typeContext) Field(t types.Type, name string) types.Type {
-	switch t.(type) {
+	switch t := t.(type) {
 	case *types.ListType:
+		if m := listMutator(t, name); m != nil {
+			return m
+		}
 		return c.list[name]
 	case *types.DictType:
 		return c.dict[name]
@@ -313,6 +316,28 @@ func (c *typeContext) Field(t types.Type, name string) types.Type {
 		return c.str[name]
 	case types.Bytes:
 		return c.bytes[name]
+	}
+	return nil
+}
+
+// listMutator returns the type of the named method of list type t, if
+// it is a method that adds elements (append, extend, or insert): the
+// type of its elements is that of t, so that x.append("a") is an error
+// if x is a list[int], or a list[Never] (such as the type of an
+// empty list literal within a dict literal). The methods of a list
+// rvalue type, such as the type of a frozen list, accept any elements.
+func listMutator(t *types.ListType, name string) types.Type {
+	elem := t.ElemType()
+	if t.IsRvalue() || elem == types.Any {
+		return nil // use the generic type
+	}
+	switch name {
+	case "append":
+		return types.NewCallable([]string{"item"}, []types.Type{elem}, 1, 1, []bool{true}, nil, nil, types.None)
+	case "extend":
+		return types.NewCallable([]string{"items"}, []types.Type{types.Collection(elem)}, 1, 1, []bool{true}, nil, nil, types.None)
+	case "insert":
+		return types.NewCallable([]string{"index", "item"}, []types.Type{types.Int, elem}, 2, 2, []bool{true, true}, nil, nil, types.None)
 	}
 	return nil
 }

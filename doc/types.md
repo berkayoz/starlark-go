@@ -153,6 +153,33 @@ The result of `x or y` is `x` only if `x` is true, so its type is that
 of `x` without `None`, or that of `y`: `tag or default` is a `str` if
 `tag` is a `str | None` and `default` a `str`.
 
+The element type of an empty list or dict literal is `Never`, which
+would be of no use as the type of a variable. So the type of an
+unannotated variable whose first assignment is `[]` or `{}` is
+instead inferred, as by mypy, from the first statement of the same
+function that determines its element types: `x.append(v)`,
+`x.insert(i, v)`, `x.extend(vs)`, `x += vs`, or a non-empty
+`x = [...]` for a list; `x[k] = v`, `x.setdefault(k, v)`,
+`x.update(m)`, `x.update(k=v)`, `x |= m`, or a non-empty `x = {...}`
+for a dict. (Earlier uses see `list[Any]` or `dict[Any, Any]`.) If no
+statement does so, the assignment is reported: "cannot infer the
+element type of the empty list assigned to 'out'; annotate the
+variable, for example out: list[str] = []".
+
+```python
+def names(xs: list[int]) -> list[str]:
+    out = []                # out: list[str]
+    for x in xs:
+        out.append(str(x))
+    return out
+```
+
+The methods `append`, `extend`, and `insert` of a list are checked
+against its element type, so `xs.append("a")` is an error if `xs` is
+a `list[int]`, as is appending to a `list[Never]`, such as the empty
+list of `{"a": []}`. (The methods of a frozen list, whose type is an
+rvalue type, accept any elements; they fail at run time.)
+
 In a REPL session, the globals defined by previous inputs have the
 types of their current values.
 
@@ -298,6 +325,12 @@ implementation (see `starlark/builtin_signatures.go`).
   it is used only for frozen sets.
 - Type checking of expressions evaluated by `EvalExprOptions` is not
   performed.
+- The element types of a variable initialized by an empty list or
+  dict literal are inferred from later uses, and an error is
+  reported at the assignment if they cannot be (see above). The
+  methods `append`, `extend`, and `insert` of a list are checked
+  against its element type, whereas Bazel declares their parameters
+  as `Any`.
 - Bazel-specific types (providers, `Label`, `select`, rule attributes)
   are absent; Go's `bytes` type and its methods are added.
 - The values of `starlarkstruct` (structs and modules) have struct

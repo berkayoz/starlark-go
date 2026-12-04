@@ -437,3 +437,25 @@ def main(ctx):
 		}
 	}
 }
+
+// TestEmptyLiteralInferenceKeepsNarrowing checks that the call that
+// determines the type of a variable initialized by an empty literal
+// does not end the narrowing of a field path within its arguments
+// before they are checked.
+func TestEmptyLiteralInferenceKeepsNarrowing(t *testing.T) {
+	f, err := staticOpts().Parse("images.star", `
+def images(cs: list[struct[{"image": str | None}]]) -> list[str]:
+    out = []
+    for c in cs:
+        if c.image != None:
+            out.append(c.image + str(len(c.image)))
+    return out
+`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	predeclared := StringDict{"struct": NewTypeValue(types.StructConstructor)}
+	if _, err := FileProgramEnv(f, predeclared); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+}

@@ -300,3 +300,93 @@ x.apend(1) ### `'x' of type 'list\[int\]' does not have field 'apend' \(did you 
 d: dict[str, int] = {}
 d.iterms() ### `does not have field 'iterms' \(did you mean 'items'\?\)`
 "abc".uper() ### `'"abc"' of type 'str' does not have field 'uper' \(did you mean 'upper'\?\)`
+---
+# EmptyLiteralInference: the type of x = [] or x = {} is determined by later uses
+def names(xs: list[int]) -> list[str]:
+    out = []
+    for x in xs:
+        out.append(str(x))
+    return out
+
+def by_name(xs: list[str]) -> dict[str, int]:
+    d = {}
+    for x in xs:
+        d[x] = len(x)
+    return d
+
+def merged(a: dict[str, str]) -> dict[str, str]:
+    d = {}
+    d.update(a)
+    return d
+
+def opts() -> dict[str, int]:
+    d = {}
+    d.update(replicas = 1, port = 80)
+    return d
+
+def flat(xss: list[list[int]]) -> list[int]:
+    out = []
+    for xs in xss:
+        out.extend(xs)
+    return out
+
+def first() -> list[str]:
+    out = []
+    if len(out) == 0:  # earlier uses see list[Any]
+        out.insert(0, "a")
+    return out
+
+def defaults() -> dict[str, list[str]]:
+    d = {}
+    d.setdefault("a", ["b"])
+    return d
+---
+# EmptyLiteralInference: the inferred type is checked
+def f() -> list[int]:
+    out = []
+    out.append("x")
+    return out ### `f\(\) declares return type 'list\[int\]' but may return 'list\[str\]'`
+
+def g() -> None:
+    out = []
+    out.append("x")
+    out.append(1) ### `in call to 'out.append\(\)', parameter 'item' got value of type 'int', want 'str'`
+---
+# EmptyLiteralInference: an error at the assignment if nothing determines the type
+def f() -> list[str]:
+    out = [] ### `cannot infer the element type of the empty list assigned to 'out'; annotate the variable, for example out: list\[str\] = \[\]`
+    return out
+
+def g() -> int:
+    d = {} ### `cannot infer the key and value types of the empty dict assigned to 'd'; annotate the variable`
+    return len(d)
+
+def h() -> list[str]:
+    out: list[str] = []
+    return out
+
+def k() -> list[str]:
+    out = [] ### `cannot infer the element type of the empty list assigned to 'out'`
+    def add(x: str) -> None:
+        out.append(x)  # a nested function does not determine the type
+    add("a")
+    return out
+---
+# EmptyLiteralInference: untyped functions are not checked
+_: int = 1
+def f():
+    out = []
+    return out
+---
+# ListMutatorTypes: append, extend, and insert are checked against the element type
+def f(xs: list[int]) -> None:
+    xs.append("a") ### `in call to 'xs.append\(\)', parameter 'item' got value of type 'str', want 'int'`
+    xs.extend(["a"]) ### `in call to 'xs.extend\(\)', parameter 'items' got value of type 'list\[str\]', want 'Collection\[int\]'`
+    xs.insert(0, 1)
+    xs.insert(0, None) ### `parameter 'item' got value of type 'None', want 'int'`
+---
+# ListMutatorTypes: appending to a list[Never] is an error at the call
+def f() -> dict[str, list[Never]]:
+    d = {"a": []}
+    d["a"].append(1) ### `in call to 'd\["a"\].append\(\)', parameter 'item' got value of type 'int', want 'Never' \(the elements of an empty list or dict literal have type Never; annotate the variable that holds it\)`
+    return d

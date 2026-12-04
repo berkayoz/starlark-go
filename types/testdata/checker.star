@@ -1326,6 +1326,51 @@ def f(v: struct[{"a": int | None}]) -> int:
         return v.a
     return 0
 ---
+# empty_literal_inference: the type of x = [] or x = {} is determined by
+# later uses (see partial.go); method calls are tested in package starlark.
+def f(keys: list[str]) -> dict[str, int]:
+    d = {}
+    for k in keys:
+        d[k] = 1
+    return d
+---
+def f() -> list[int]:
+    out = []
+    out += [1, 2]
+    return out
+---
+def f() -> list[int]:
+    out = []
+    out = [1]
+    return out
+---
+def f() -> dict[str, int]:
+    d = {}
+    d |= {"a": 1}
+    return d
+---
+def f() -> dict[str, int]:
+    d = {}
+    d["a"] = "b"
+    return d ### `f\(\) declares return type 'dict\[str, int\]' but may return 'dict\[str, str\]'`
+---
+def f() -> dict[str, int]:
+    d = {}
+    x = d  # an earlier use sees dict[Any, Any]
+    d["a"] = 1
+    return d
+---
+def f() -> None:
+    a, b = [], {} ### `cannot infer the element type of the empty list assigned to 'a'`
+    b["x"] = 1
+---
+x = [] ### `cannot infer the element type of the empty list assigned to 'x'`
+y: int = 1
+---
+x = []  # at top level too
+x += ["a"]
+y: list[str] = x
+---
 # app_collection_index option:collections
 # An application-defined type is indexed through its first collection
 # supertype, and by constant string keys as it specifies (HasConstIndex).

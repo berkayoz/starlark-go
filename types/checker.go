@@ -52,6 +52,9 @@ type checker struct {
 
 	// quiet suppresses the reporting of errors, while positive
 	quiet int
+
+	// variables whose types are partial (see partial.go)
+	partials map[*resolve.Binding]*partialVar
 }
 
 type funcState struct {
@@ -96,6 +99,7 @@ func Check(file *syntax.File, table *Table, module Module) {
 	c.checkUntypedCalls = file.Options.CheckUntypedCalls
 	c.funcs = []*funcState{newFuncState(nil)}
 	c.stmts(file.Stmts)
+	c.reportPartials(c.funcs[0])
 }
 
 // InferType returns the inferred type of the expression, which must
@@ -232,6 +236,7 @@ func (c *checker) infer(e syntax.Expr) Type {
 		return DictRvalue(Union(keys...), Union(values...))
 
 	case *syntax.CallExpr:
+		c.completeByCall(e) // e.g. x.append(v) for x = []
 		t := c.inferCall(e)
 		// The function may change the fields of any value.
 		c.endPathNarrowings()
@@ -809,8 +814,13 @@ func (c *checker) inferCall(call *syntax.CallExpr) Type {
 				if _, ok := callable.(*SimpleCallableType); ok {
 					desc = fmt.Sprintf("#%d", paramIndex+1)
 				}
-				c.errorfUntyped(syntax.Start(arg), "in call to '%s()', parameter %s got value of type '%s', want '%s'",
-					exprString(call.Fn), desc, argTypes[i], paramType)
+				hint := ""
+				if paramType == Never {
+					// e.g. x.append(1) for x: list[Never]
+					hint = " (the elements of an empty list or dict literal have type Never; annotate the variable that holds it)"
+				}
+				c.errorfUntyped(syntax.Start(arg), "in call to '%s()', parameter %s got value of type '%s', want '%s'%s",
+					exprString(call.Fn), desc, argTypes[i], paramType, hint)
 				return Any
 			}
 		}
@@ -1090,8 +1100,11 @@ func (c *checker) assign(lhs syntax.Expr, rhs Type) {
 	}
 
 	if id, ok := lhs.(*syntax.Ident); ok && c.table.BindingType(binding(id)) == nil {
-		// Infer the type of an untyped variable from its first assignment.
-		c.table.setInferredType(binding(id), Lvalue(rhs))
+		// Infer the type of an untyped variable from its first
+		// assignment (or later, if it is an empty literal).
+		c.inferPartial(id, rhs)
+	} else {
+		c.completeByAssign(lhs, rhs) // e.g. x[k] = v for x = {}
 	}
 }
 
@@ -1259,6 +1272,7 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 			// must be assignable to the corresponding element,
 			// and otherwise to all of them.
 			op := stmt.Op - syntax.PLUS_EQ + syntax.PLUS // e.g. += => +
+			c.completeByAugmentedAssign(stmt)            // e.g. x += [v] for x = []
 			meet, current := c.inferTarget(stmt.LHS, true)
 			rhs := c.infer(stmt.RHS)
 			for i, lhsType := range current {
@@ -1382,6 +1396,7 @@ func (c *checker) def(def *syntax.DefStmt) {
 	// def statements. This populates the returns and fails sets.
 	// Narrowings do not apply within the body, which runs later.
 	c.unnarrowed(func() { c.stmts(def.Body) })
+	c.reportPartials(state)
 	c.funcs = c.funcs[:len(c.funcs)-1]
 
 	if callable != nil {
