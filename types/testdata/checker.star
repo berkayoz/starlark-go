@@ -1137,6 +1137,62 @@ obj["kidn"] = "Deployment" ### `has no key "kidn"`
 obj["other"] = 1 ### `has no key "other"`
 seq[0] = 1 ### `seq of type 'IntSeq' does not support item assignment`
 ---
+# app_set_field_type option:collections
+# The values assigned to a field may have other types than those read
+# from it (HasSetFieldType). Pod.container reads as Container but
+# accepts a dict or None.
+pod: Pod
+c: struct[{"image": str}] = pod.container
+pod.container = c
+pod.container = {"image": "nginx"}
+pod.container = None
+pod.container = 1 ### `cannot assign type 'int' to 'pod.container' of type 'dict\[str, Any\] \| struct\[{"image": str}\] \| None'`
+c = pod.container.image ### `cannot assign type 'str' to 'c'`
+pod.name = "web"
+pod.name = 1 ### `cannot assign type 'int' to 'pod.name' of type 'str'`
+pod.token = "secret"  # write-only
+t = pod.token ### `'pod' of type 'Pod' does not have field 'token'`
+pod.nmae = "web" ### `'pod' of type 'Pod' does not have field 'nmae'`
+---
+# app_set_index_type option:collections
+# Likewise for constant string keys (HasSetIndexType).
+pod: Pod
+key: str
+pod["container"] = {"image": "nginx"}
+pod["container"] = None
+pod["container"] = 1 ### `cannot assign type 'int' to 'pod\["container"\]' of type 'dict\[str, Any\] \| struct\[{"image": str}\] \| None'`
+pod["token"] = "secret"
+pod["name"] = 1 ### `cannot assign type 'int' to 'pod\["name"\]' of type 'str'`
+pod["nmae"] = "x" ### `'pod' of type 'Pod' has no key "nmae"`
+pod[key] = None  # a non-constant key has the Mapping value type, Any
+---
+# app_set_type_augmented option:collections
+# An augmented assignment reads the target with its type, and assigns
+# the result with the type of the values the target accepts.
+pod: Pod
+pod.replicas += 1
+pod["replicas"] += 1
+pod.replicas = "3"
+pod.replicas += "3" ### `operator '\+=' cannot be applied to types 'int' and 'str'`
+pod.name += "-suffix"
+pod.name += 1 ### `operator '\+=' cannot be applied to types 'str' and 'int'`
+pod.token += "x" ### `'pod' of type 'Pod' does not have field 'token'`
+pod.ratio += 0.5  # int + float is a float, which ratio accepts
+pod["ratio"] += 0.5
+x: int = pod.ratio
+---
+# app_set_type_union option:collections
+# For an operand of union type, the assigned value must satisfy the
+# assignment type of each element.
+pod_or_obj: Pod | Obj
+pod_or_obj["kind"] = "x" ### `'pod_or_obj' of type 'Obj \| Pod' has no key "kind"`
+---
+# option:collections
+pod_or_map: Pod | dict[str, str]
+pod_or_map["name"] = "web"
+pod_or_map["container"] = {} ### `cannot assign type 'dict\[Never, Never\]' to 'pod_or_map\["container"\]' which expects a value satisfying all of the 2 types \['str', 'dict\[str, Any\] \| struct\[{"image": str}\] \| None'\]`
+pod_or_map["replicas"] += 1 ### `operator '\+=' cannot be applied to types 'str' and 'int'`
+---
 # app_collection_slice option:collections
 seq: IntSeq
 bag: IntBag

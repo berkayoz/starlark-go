@@ -153,13 +153,59 @@ var (
 	pointT = &collType{name: "Point", fields: map[string]types.Type{"x": types.Int}}
 )
 
+// podType is like a Kubernetes object whose fields (and constant keys)
+// accept on assignment more values than they yield when read (see
+// types.HasSetFieldType and types.HasSetIndexType).
+type podType struct {
+	collType
+	setTypes map[string]types.Type // types accepted by x.f = v and x["f"] = v
+}
+
+func (t *podType) SetFieldable() bool { return true }
+func (t *podType) SetFieldType(name string, ctx types.Context) types.Type {
+	return t.setTypes[name]
+}
+func (t *podType) SetIndexType(key string, ctx types.Context) (types.Type, bool) {
+	st, ok := t.setTypes[key]
+	return st, ok
+}
+
+var (
+	// Container is the type of a Pod's container field.
+	containerT = types.Struct(map[string]types.Type{"image": types.Str})
+	// Pod is a mapping with fields and constant keys:
+	//  - container reads as Container, and accepts Container, a dict
+	//    (converted on assignment), or None (unsetting the field);
+	//  - replicas reads as int, and accepts an int or a str;
+	//  - name reads as str, and accepts only a str;
+	//  - ratio reads as int, and accepts an int or a float;
+	//  - token is write-only, and accepts a str.
+	podT = &podType{
+		collType: collType{
+			name:     "Pod",
+			fields:   map[string]types.Type{"container": containerT, "replicas": types.Int, "name": types.Str, "ratio": types.Int},
+			strict:   true,
+			settable: true,
+			supers:   []types.Type{types.Mapping(types.Str, types.Any)},
+		},
+		setTypes: map[string]types.Type{
+			"container": types.Union(containerT, types.Dict(types.Str, types.Any), types.None),
+			"replicas":  types.Union(types.Int, types.Str),
+			"token":     types.Str,
+			"ratio":     types.Numeric,
+		},
+	}
+)
+
 // useCollectionsModule predeclares the application-defined
-// collection types Obj, Values, Derived, IntSeq, IntBag, Pair, and Point.
+// collection types Obj, Values, Derived, IntSeq, IntBag, Pair, Point,
+// and Pod.
 func useCollectionsModule(h *harness) {
 	h.module.predeclared = map[string]types.Constructor{"struct": types.StructConstructor}
 	for _, t := range []*collType{objT, valuesT, derivedT, intSeqT, intBagT, pairT, pointT} {
 		h.module.predeclared[t.name] = types.WrapType(t.name, t)
 	}
+	h.module.predeclared[podT.name] = types.WrapType(podT.name, podT)
 }
 
 // useUntypedCallsModule enables CheckUntypedCalls, and predeclares

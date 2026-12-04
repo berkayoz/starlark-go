@@ -50,8 +50,8 @@ type Term interface {
 // Application-defined types must embed [Base], and may implement
 // any of the optional interfaces [HasSupertypes], [HasAssignableFrom],
 // [HasFields], [HasBinary], [HasComparable], [HasSetIndex],
-// [HasConstIndex], [HasSetField], [HasLvalue], and [HasRvalue] to
-// customize their behavior.
+// [HasConstIndex], [HasSetField], [HasSetFieldType], [HasSetIndexType],
+// [HasLvalue], and [HasRvalue] to customize their behavior.
 //
 // An application-defined type is callable through its first callable
 // supertype (see [AsCallable]), and is a collection through its first
@@ -63,7 +63,9 @@ type Term interface {
 // required by built-in functions such as len and sorted, follows from
 // its supertypes too.) Whether x[k] = v is permitted is determined by
 // the type itself, by [HasSetIndex], and the type of x["k"] for a
-// constant string key may be customized by [HasConstIndex].
+// constant string key may be customized by [HasConstIndex]. The types
+// of the values accepted by x.f = v and x["k"] = v may differ from
+// those of x.f and x["k"] (see [HasSetFieldType] and [HasSetIndexType]).
 type Type interface {
 	Term
 	aType()
@@ -173,6 +175,37 @@ type (
 	HasSetField interface {
 		Type
 		SetFieldable() bool
+	}
+
+	// HasSetFieldType is implemented by types whose fields accept,
+	// on assignment, values other than those of the field's type.
+	// For example, an application's field that reads as a struct
+	// type may accept a dict (which it converts) or None (which
+	// unsets the field).
+	//
+	// SetFieldType returns the type of the values that may be
+	// assigned to the named field, x.f = v, or nil if it is the
+	// type of the field itself (see [HasFields]). A field that has
+	// an assignment type but no read type is write-only.
+	// Assignment also requires that the type be settable (see
+	// [HasSetField]).
+	HasSetFieldType interface {
+		Type
+		SetFieldType(name string, ctx Context) Type
+	}
+
+	// HasSetIndexType is implemented by application-defined types
+	// whose constant string keys accept, on assignment, values other
+	// than those of the type of x[key] (compare [HasSetFieldType]).
+	//
+	// SetIndexType returns the type of the values that may be
+	// assigned by x[key] = v, for a string literal key, and true; or
+	// false if it is the type of x[key] (see [HasConstIndex]), as it
+	// always is for a non-constant key. Assignment also requires
+	// that the type be settable (see [HasSetIndex]).
+	HasSetIndexType interface {
+		Type
+		SetIndexType(key string, ctx Context) (Type, bool)
 	}
 
 	// HasLvalue is implemented by rvalue types and composite types

@@ -208,6 +208,15 @@ implementation (see `starlark/builtin_signatures.go`).
   the type of `x["k"]` for each constant string key, like the fields of
   a struct (for example, `obj["spec"]` may have the type of the field
   `spec`); an unknown constant key is an error only if the type says so.
+  The values accepted by an assignment `x.f = v` or `x["k"] = v` may
+  differ from those read from `x.f` or `x["k"]`: a type implementing
+  `types.HasSetFieldType` or `types.HasSetIndexType` gives the type
+  of the values accepted by a field or constant key on assignment
+  (for example, a field that reads as `Container` may accept a dict,
+  which the application converts, or `None`, which unsets the
+  field), and the read type is used otherwise. An augmented
+  assignment `x.f += v` reads `x.f` with its read type, and assigns
+  the result with the assignment type.
 - Values implementing `starlark.TypedStruct`, such as the structs and
   modules of package `starlarkstruct`, have the total struct type of
   their fields (`struct[{"a": int}]` for `struct(a = 1)`). The type is
@@ -253,5 +262,8 @@ implementation (see `starlark/builtin_signatures.go`).
 - Application-defined types may be collections, through their
   `Mapping`, `Sequence`, or `Collection` supertypes, and may give
   specific types to constant string keys (`types.HasConstIndex`).
+- Application-defined types may accept, on assignment to a field or
+  constant key, other values than those read from it
+  (`types.HasSetFieldType`, `types.HasSetIndexType`).
 - Compiled programs containing application-defined types cannot be
   serialized by `Program.Write`.

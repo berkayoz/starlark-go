@@ -45,6 +45,9 @@ type checker struct {
 
 	// narrowings in effect at the current point (see narrow.go)
 	narrowings narrowings
+
+	// quiet suppresses the reporting of errors, while positive
+	quiet int
 }
 
 type funcState struct {
@@ -59,7 +62,7 @@ func newFuncState(fn *resolve.Function) *funcState {
 
 // errorf reports a type error, unless in untyped code (see untypedMode).
 func (c *checker) errorf(pos syntax.Position, format string, args ...any) {
-	if !c.untypedMode() {
+	if !c.untypedMode() && c.quiet == 0 {
 		c.table.addError(pos, fmt.Sprintf(format, args...), false)
 	}
 }
@@ -67,7 +70,18 @@ func (c *checker) errorf(pos syntax.Position, format string, args ...any) {
 // errorfUntyped reports a type error, even in untyped code. It is used
 // for the errors of calls and dot expressions.
 func (c *checker) errorfUntyped(pos syntax.Position, format string, args ...any) {
-	c.table.addError(pos, fmt.Sprintf(format, args...), false)
+	if c.quiet == 0 {
+		c.table.addError(pos, fmt.Sprintf(format, args...), false)
+	}
+}
+
+// quietly calls f with the reporting of errors suppressed, for
+// example to reinfer the type of an expression whose errors have
+// already been reported.
+func (c *checker) quietly(f func()) {
+	c.quiet++
+	defer func() { c.quiet-- }()
+	f()
 }
 
 // Check statically checks the types of the specified file, which
@@ -166,10 +180,10 @@ func (c *checker) infer(e syntax.Expr) Type {
 		return c.table.CastType(e)
 
 	case *syntax.DotExpr:
-		return Union(c.inferDotUnfolded(e, c.infer(e.X))...)
+		return Union(c.inferDotUnfolded(e, c.infer(e.X), false)...)
 
 	case *syntax.IndexExpr:
-		return Union(c.inferIndexUnfolded(e, c.infer(e.X), c.infer(e.Y))...)
+		return Union(c.inferIndexUnfolded(e, c.infer(e.X), c.infer(e.Y), false)...)
 
 	case *syntax.SliceExpr:
 		return c.inferSlice(e)
@@ -333,9 +347,11 @@ func stringValue(e syntax.Expr) (string, bool) {
 // result for x.f where x: T|U is [int, str|bool].
 //
 // When a dot expression is used as a value, its type is the union of
-// the results. When it is the target of an assignment, the assigned
-// value must be assignable to each of them (their "meet").
-func (c *checker) inferDotUnfolded(dot *syntax.DotExpr, objType Type) []Type {
+// the results. When it is the target of an assignment (set), the
+// results are the types of the values that may be assigned to the
+// field (see [HasSetFieldType]), and the assigned value must be
+// assignable to each of them (their "meet").
+func (c *checker) inferDotUnfolded(dot *syntax.DotExpr, objType Type, set bool) []Type {
 	name := dot.Name.Name
 	if objType == Any {
 		return []Type{Any}
@@ -343,7 +359,13 @@ func (c *checker) inferDotUnfolded(dot *syntax.DotExpr, objType Type) []Type {
 	elems := Unfold(objType)
 	results := make([]Type, 0, len(elems))
 	for _, t := range elems {
-		ft := Field(t, name, c.ctx)
+		var ft Type
+		if h, ok := t.(HasSetFieldType); ok && set {
+			ft = h.SetFieldType(name, c.ctx)
+		}
+		if ft == nil {
+			ft = Field(t, name, c.ctx)
+		}
 		if ft == nil {
 			c.errorfUntyped(dot.Dot, "'%s' of type '%s' does not have field '%s'", exprString(dot.X), objType, name)
 			return []Type{Any}
@@ -361,8 +383,9 @@ func (c *checker) errorIfKeyNotInt(index *syntax.IndexExpr, objType, keyType Typ
 }
 
 // inferIndexUnfolded infers the (unfolded) list of possible types of
-// an index expression. See inferDotUnfolded.
-func (c *checker) inferIndexUnfolded(index *syntax.IndexExpr, objType, keyType Type) []Type {
+// an index expression, or if set, of the values that may be assigned
+// to it (see [HasSetIndexType]). See inferDotUnfolded.
+func (c *checker) inferIndexUnfolded(index *syntax.IndexExpr, objType, keyType Type, set bool) []Type {
 	if objType == Never {
 		return []Type{Never}
 	} else if objType == Any {
@@ -374,6 +397,14 @@ func (c *checker) inferIndexUnfolded(index *syntax.IndexExpr, objType, keyType T
 		if t == Any {
 			results = append(results, Any)
 			continue
+		}
+		if h, ok := t.(HasSetIndexType); ok && set {
+			if key, ok := stringValue(index.Y); ok {
+				if st, ok := h.SetIndexType(key, c.ctx); ok {
+					results = append(results, st)
+					continue
+				}
+			}
 		}
 		if h, ok := t.(HasConstIndex); ok {
 			// An application-defined type indexed by a constant string.
@@ -1022,7 +1053,7 @@ func (c *checker) assign(lhs syntax.Expr, rhs Type) {
 		return
 	}
 
-	meet := c.inferTarget(lhs)
+	meet, _ := c.inferTarget(lhs, false)
 	for _, t := range meet {
 		if !AssignableFrom(t, rhs, c.ctx) {
 			c.errorf(syntax.Start(lhs), "cannot assign type '%s' to %s", rhs, formatMeet(lhs, meet))
@@ -1054,7 +1085,7 @@ func (c *checker) untypedTarget(lhs syntax.Expr) {
 			c.untypedTarget(x)
 		}
 	default:
-		c.inferTarget(lhs)
+		c.inferTarget(lhs, false)
 	}
 }
 
@@ -1079,7 +1110,13 @@ func formatMeet(e syntax.Expr, types []Type) string {
 // distinguishes the valid x[0] = 1 for x: list[int|str] (a single
 // type, int|str) from the invalid y[0] = 1 for y: list[int] |
 // list[str] (two types, int and str, the latter not satisfied by 1).
-func (c *checker) inferTarget(e syntax.Expr) []Type {
+//
+// The types of the values that may be assigned to a field or
+// constant key may differ from those of the values read from it (see
+// [HasSetFieldType] and [HasSetIndexType]). If read is set, as for an
+// augmented assignment, inferTarget also returns the unfolded list of
+// the types of the target's current value.
+func (c *checker) inferTarget(e syntax.Expr, read bool) (meet, current []Type) {
 	switch e := e.(type) {
 	case *syntax.IndexExpr:
 		obj := c.infer(e.X)
@@ -1087,21 +1124,32 @@ func (c *checker) inferTarget(e syntax.Expr) []Type {
 		if !SetIndexable(obj) {
 			c.errorf(syntax.Start(e), "%s of type '%s' does not support item assignment", exprString(e.X), obj)
 		}
-		return c.inferIndexUnfolded(e, obj, key)
+		if !read {
+			return c.inferIndexUnfolded(e, obj, key, true), nil
+		}
+		current = c.inferIndexUnfolded(e, obj, key, false)
+		c.quietly(func() { meet = c.inferIndexUnfolded(e, obj, key, true) })
+		return meet, current
 	case *syntax.DotExpr:
 		obj := c.infer(e.X)
 		if !SetFieldable(obj) {
 			c.errorf(syntax.Start(e), "%s of type '%s' does not support field assignment", exprString(e.X), obj)
 		}
-		return c.inferDotUnfolded(e, obj)
+		if !read {
+			return c.inferDotUnfolded(e, obj, true), nil
+		}
+		current = c.inferDotUnfolded(e, obj, false)
+		c.quietly(func() { meet = c.inferDotUnfolded(e, obj, true) })
+		return meet, current
 	case *syntax.Ident:
-		return []Type{c.infer(e)}
+		t := []Type{c.infer(e)}
+		return t, t
 	case *syntax.ParenExpr:
-		return c.inferTarget(e.X)
+		return c.inferTarget(e.X, read)
 	}
 	t := c.infer(e)
 	c.errorf(syntax.Start(e), "%s of type '%s' is not a valid target for assignment", exprString(e), t)
-	return []Type{Any}
+	return []Type{Any}, []Type{Any}
 }
 
 func (c *checker) assignSequence(lhs syntax.Expr, elems []syntax.Expr, rhs Type) {
@@ -1169,17 +1217,32 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 		}
 		if stmt.Op != syntax.EQ {
 			// augmented assignment
+			// The current value is read with the type of the
+			// target, and the result is assigned with the type of
+			// the values the target accepts, which may differ (see
+			// HasSetFieldType). Each is a list, one element per
+			// element of the type of the operand of a dot or index
+			// expression; if the lists correspond, each result
+			// must be assignable to the corresponding element,
+			// and otherwise to all of them.
 			op := stmt.Op - syntax.PLUS_EQ + syntax.PLUS // e.g. += => +
-			meet := c.inferTarget(stmt.LHS)
+			meet, current := c.inferTarget(stmt.LHS, true)
 			rhs := c.infer(stmt.RHS)
-			for _, lhsType := range meet {
+			for i, lhsType := range current {
 				// TODO(bazel b/141263526): if list += sequence is
 				// supported, special-case it here (since list + tuple
 				// is an error).
 				res := c.inferBinary(stmt.LHS, lhsType, op, stmt.OpPos, stmt.RHS, rhs, true)
-				if !AssignableFrom(lhsType, res, c.ctx) {
-					c.binaryOpError(lhsType, op, stmt.OpPos, rhs, true,
-						fmt.Sprintf("cannot update %s with a result value of type '%s'", formatMeet(stmt.LHS, meet), res))
+				targets := meet
+				if len(meet) == len(current) {
+					targets = meet[i : i+1]
+				}
+				for _, target := range targets {
+					if !AssignableFrom(target, res, c.ctx) {
+						c.binaryOpError(lhsType, op, stmt.OpPos, rhs, true,
+							fmt.Sprintf("cannot update %s with a result value of type '%s'", formatMeet(stmt.LHS, meet), res))
+						break
+					}
 				}
 			}
 		} else {
