@@ -4,8 +4,8 @@
 
 package types
 
-// This file defines the narrowing of the types of variables by
-// comparisons with None, such as:
+// This file defines the narrowing of the types of variables (and of
+// field paths rooted at variables) by tests that exclude None, such as:
 //
 //	def f(x: int | None) -> int:
 //	    if x == None:
@@ -14,42 +14,166 @@ package types
 //
 // A comparison x == None or x != None narrows the type of x to
 // exclude None where the comparison is known to be false or true,
-// respectively: within the branches of an if statement or conditional
-// expression, within the body of a while loop, in the right operand
-// of 'and' or 'or', and after an if statement one of whose branches
-// cannot complete normally (because it ends with return, break,
-// continue, or a call to fail). Conditions may combine comparisons
-// using not, and, and or.
+// respectively; and a truth test of x (if x:, while x:, x and ...)
+// narrows it where x is known to be true, since None is false.
+// Narrowing applies within the branches of an if statement or
+// conditional expression, within the body of a while loop, in the
+// right operand of 'and' or 'or', in the clauses of a comprehension
+// that follow an 'if' clause and in its body, and after an if
+// statement one of whose branches cannot complete normally (because
+// it ends with return, break, continue, or a call to fail).
+// Conditions may combine tests using not, and, and or.
 //
-// Narrowing is sound because a Starlark variable can be rebound only
-// by its own function (there are no nonlocal declarations, and
-// functions cannot assign globals): a narrowing ends at the first
-// statement that may assign the variable, and does not extend into
-// nested functions, which may be called later.
+// Narrowing of a variable is sound because a Starlark variable can
+// be rebound only by its own function (there are no nonlocal
+// declarations, and functions cannot assign globals): a narrowing
+// ends at the first statement that may assign the variable, and does
+// not extend into nested functions, which may be called later.
+//
+// A field path rooted at a variable, such as v.a or v.a.b, is
+// narrowed similarly, but its value may also change without an
+// assignment to the variable: the field may be assigned through
+// another reference to the same value, or by a function. So the
+// narrowing of a field path also ends at the first call (of any
+// function, after its arguments are evaluated) and at the first
+// assignment to any field or index (x.f = y or x[i] = y). A loop or
+// comprehension that contains such a call or assignment ends it on
+// entry, since a later iteration follows the call. Narrowing assumes
+// that reading a field or index, or applying an operator, does not
+// itself change the fields of a value, as is the case for the values
+// of the language and should be for those of applications.
 //
 // This is an extension to the Java implementation, which does not
 // narrow types.
 
 import (
 	"maps"
+	"strings"
 
 	"go.starlark.net/resolve"
 	"go.starlark.net/syntax"
 )
 
-// narrowings maps the (canonical) bindings of variables to their
-// narrowed types.
-type narrowings map[*resolve.Binding]Type
+// A narrowKey identifies a narrowed variable (path == "") or field
+// path (such as path == ".a.b" for v.a.b) by the canonical binding of
+// its root variable.
+type narrowKey struct {
+	b    *resolve.Binding
+	path string
+}
+
+// A narrowing is the narrowed type of a variable or field path.
+type narrowing struct {
+	t Type
+	// For a field path, the value of checker.epoch when the
+	// narrowing was established: it holds only while the epoch is
+	// unchanged.
+	epoch int
+}
+
+// narrowings maps variables and field paths to their narrowed types.
+type narrowings map[narrowKey]narrowing
+
+// narrowedVar returns the narrowed type of the (canonical) variable
+// binding b, if any.
+func (c *checker) narrowedVar(b *resolve.Binding) (Type, bool) {
+	if len(c.narrowings) == 0 {
+		return nil, false
+	}
+	n, ok := c.narrowings[narrowKey{b, ""}]
+	return n.t, ok
+}
+
+// narrowedPath returns the narrowed type of the field path e, or nil.
+func (c *checker) narrowedPath(e *syntax.DotExpr) Type {
+	if len(c.narrowings) == 0 {
+		return nil
+	}
+	if key, ok := narrowableKey(e); ok {
+		if n, ok := c.narrowings[key]; ok && n.epoch == c.epoch {
+			return n.t
+		}
+	}
+	return nil
+}
+
+// narrowableKey returns the key of e, if e is a variable of the
+// current function or file, or a field path rooted at one.
+func narrowableKey(e syntax.Expr) (narrowKey, bool) {
+	var names []string
+	for {
+		switch x := e.(type) {
+		case *syntax.ParenExpr:
+			e = x.X
+			continue
+		case *syntax.DotExpr:
+			names = append(names, x.Name.Name)
+			e = x.X
+			continue
+		case *syntax.Ident:
+			b := canonical(binding(x))
+			if b.Scope != resolve.Local && b.Scope != resolve.Cell && b.Scope != resolve.Global {
+				return narrowKey{}, false // e.g. a predeclared name
+			}
+			var path strings.Builder
+			for i := len(names) - 1; i >= 0; i-- {
+				path.WriteByte('.')
+				path.WriteString(names[i])
+			}
+			return narrowKey{b, path.String()}, true
+		}
+		return narrowKey{}, false
+	}
+}
 
 // facts returns the narrowings implied by the truth (if positive) or
 // falsity of the condition e.
 func (c *checker) facts(e syntax.Expr, positive bool) narrowings {
 	var facts narrowings
+	// exclude records that the variable or field path x is not None.
+	exclude := func(x syntax.Expr) {
+		key, ok := narrowableKey(x)
+		if !ok {
+			return
+		}
+		var t Type
+		if key.path == "" {
+			t = c.typeOf(x.(*syntax.Ident))
+		} else {
+			// (Its errors, if any, were reported by the
+			// inference of the condition.)
+			c.quietly(func() { t = c.infer(x) })
+		}
+		if nt := withoutNone(t); nt != t {
+			if facts == nil {
+				facts = make(narrowings)
+			}
+			facts[key] = narrowing{nt, c.epoch}
+		}
+	}
 	var visit func(e syntax.Expr, positive bool)
+	// sequence visits x then y, both evaluated, in that order, so
+	// that the facts of x hold while y is evaluated (as in
+	// x != None and x.f != None). A call in y ends the narrowings
+	// of the field paths tested by x.
+	sequence := func(x, y syntax.Expr, positive bool) {
+		visit(x, positive)
+		if len(facts) > 0 && mayMutate(y) {
+			maps.DeleteFunc(facts, func(k narrowKey, _ narrowing) bool { return k.path != "" })
+		}
+		saved := c.narrowings
+		c.addNarrowings(facts)
+		visit(y, positive)
+		c.narrowings = saved
+	}
 	visit = func(e syntax.Expr, positive bool) {
 		switch e := e.(type) {
 		case *syntax.ParenExpr:
 			visit(e.X, positive)
+		case *syntax.Ident, *syntax.DotExpr:
+			if positive { // x is true, so not None
+				exclude(e)
+			}
 		case *syntax.UnaryExpr:
 			if e.Op == syntax.NOT {
 				visit(e.X, !positive)
@@ -58,32 +182,19 @@ func (c *checker) facts(e syntax.Expr, positive bool) narrowings {
 			switch e.Op {
 			case syntax.AND:
 				if positive { // x and y: both are true
-					visit(e.X, true)
-					visit(e.Y, true)
+					sequence(e.X, e.Y, true)
 				}
 			case syntax.OR:
 				if !positive { // not (x or y): both are false
-					visit(e.X, false)
-					visit(e.Y, false)
+					sequence(e.X, e.Y, false)
 				}
 			case syntax.EQL, syntax.NEQ:
 				x, y := e.X, e.Y
 				if isNone(x) {
 					x, y = y, x // None == x
 				}
-				id, ok := x.(*syntax.Ident)
-				if ok && isNone(y) && (e.Op == syntax.NEQ) == positive {
-					b := canonical(binding(id))
-					if b.Scope != resolve.Local && b.Scope != resolve.Cell && b.Scope != resolve.Global {
-						return // e.g. a predeclared name
-					}
-					t := c.typeOf(id)
-					if nt := withoutNone(t); nt != t {
-						if facts == nil {
-							facts = make(narrowings)
-						}
-						facts[b] = nt
-					}
+				if isNone(y) && (e.Op == syntax.NEQ) == positive {
+					exclude(x)
 				}
 			}
 		}
@@ -116,6 +227,15 @@ func withoutNone(t Type) Type {
 	return Union(rest...)
 }
 
+// truthy returns the type of the values of type t that are true:
+// t without None.
+func truthy(t Type) Type {
+	if t == None {
+		return Never
+	}
+	return withoutNone(t)
+}
+
 // narrowed calls f with the narrowings in effect extended by facts.
 func (c *checker) narrowed(facts narrowings, f func()) {
 	saved := c.narrowings
@@ -139,80 +259,185 @@ func (c *checker) addNarrowings(facts narrowings) {
 
 // unnarrowed calls f with no narrowings in effect,
 // as when checking the body of a nested function.
+//
+// Since the body is not executed here, its calls and assignments do
+// not end the narrowings of field paths in effect afterwards.
 func (c *checker) unnarrowed(f func()) {
-	saved := c.narrowings
+	saved, epoch := c.narrowings, c.epoch
 	c.narrowings = nil
 	f()
-	c.narrowings = saved
+	c.narrowings, c.epoch = saved, epoch
 }
 
-// forgetAssigned ends the narrowings of the variables that stmt may assign.
+// forget ends the narrowings whose keys satisfy pred.
+func (c *checker) forget(pred func(narrowKey) bool) {
+	if len(c.narrowings) == 0 {
+		return
+	}
+	c.narrowings = maps.Clone(c.narrowings)
+	maps.DeleteFunc(c.narrowings, func(k narrowKey, _ narrowing) bool { return pred(k) })
+}
+
+// forgetAssigned ends the narrowings of the variables that stmt may
+// assign, and of the field paths rooted at them.
 func (c *checker) forgetAssigned(stmt syntax.Stmt) {
 	if len(c.narrowings) == 0 {
 		return
 	}
 	assigned := assignedVars(stmt)
-	c.narrowings = maps.Clone(c.narrowings)
-	maps.DeleteFunc(c.narrowings, func(b *resolve.Binding, _ Type) bool { return assigned[b] })
+	c.forget(func(k narrowKey) bool { return assigned[k.b] })
+}
+
+// hasPathNarrowings reports whether some field path is narrowed.
+func (c *checker) hasPathNarrowings() bool {
+	for k := range c.narrowings {
+		if k.path != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// endPathNarrowings ends the narrowings of all field paths.
+func (c *checker) endPathNarrowings() { c.epoch++ }
+
+// endPathNarrowingsIfMutates ends the narrowings of all field paths if
+// n may call a function or assign a field or index (see [mayMutate]).
+// It is used on entry to loops and comprehensions.
+func (c *checker) endPathNarrowingsIfMutates(n syntax.Node) {
+	if c.hasPathNarrowings() && mayMutate(n) {
+		c.endPathNarrowings()
+	}
+}
+
+// mayMutate reports whether the evaluation of n may change the field
+// of a value: whether it contains a call or an assignment to a field
+// or index, other than within the body of a nested function.
+func mayMutate(n syntax.Node) bool {
+	found := false
+	var visit func(n syntax.Node) bool
+	visit = func(n syntax.Node) bool {
+		if found {
+			return false
+		}
+		switch n := n.(type) {
+		case *syntax.CallExpr:
+			found = true
+		case *syntax.AssignStmt:
+			found = assignsFieldOrIndex(n.LHS)
+		case *syntax.ForStmt:
+			found = assignsFieldOrIndex(n.Vars)
+		case *syntax.ForClause:
+			found = assignsFieldOrIndex(n.Vars)
+		case *syntax.DefStmt:
+			// The default values are evaluated, but not the body.
+			for _, param := range n.Params {
+				syntax.Walk(param, visit)
+			}
+			return false
+		case *syntax.LambdaExpr:
+			for _, param := range n.Params {
+				syntax.Walk(param, visit)
+			}
+			return false
+		}
+		return !found
+	}
+	syntax.Walk(n, visit)
+	return found
+}
+
+// assignsFieldOrIndex reports whether the assignment target lhs
+// assigns a field or an index.
+func assignsFieldOrIndex(lhs syntax.Expr) bool {
+	switch e := lhs.(type) {
+	case *syntax.DotExpr, *syntax.IndexExpr:
+		return true
+	case *syntax.ParenExpr:
+		return assignsFieldOrIndex(e.X)
+	case *syntax.TupleExpr:
+		for _, x := range e.List {
+			if assignsFieldOrIndex(x) {
+				return true
+			}
+		}
+	case *syntax.ListExpr:
+		for _, x := range e.List {
+			if assignsFieldOrIndex(x) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // assignedVars returns the set of (canonical) bindings of the
 // variables that stmt may assign, including within nested statements.
 func assignedVars(stmt syntax.Stmt) map[*resolve.Binding]bool {
 	assigned := make(map[*resolve.Binding]bool)
-	var target func(e syntax.Expr)
-	target = func(e syntax.Expr) {
-		switch e := e.(type) {
-		case *syntax.Ident:
-			assigned[canonical(binding(e))] = true
-		case *syntax.ParenExpr:
-			target(e.X)
-		case *syntax.TupleExpr:
-			for _, x := range e.List {
-				target(x)
-			}
-		case *syntax.ListExpr:
-			for _, x := range e.List {
-				target(x)
-			}
-		}
-	}
 	syntax.Walk(stmt, func(n syntax.Node) bool {
 		switch n := n.(type) {
 		case *syntax.AssignStmt:
-			target(n.LHS)
+			addBoundVars(assigned, n.LHS)
 		case *syntax.ForStmt:
-			target(n.Vars)
+			addBoundVars(assigned, n.Vars)
 		case *syntax.DefStmt:
-			target(n.Name)
+			addBoundVars(assigned, n.Name)
 		case *syntax.LoadStmt:
 			for _, id := range n.To {
-				target(id)
+				addBoundVars(assigned, id)
 			}
 		case *syntax.TypeAliasStmt:
-			target(n.Name)
+			addBoundVars(assigned, n.Name)
 		}
 		return true
 	})
 	return assigned
 }
 
+// addBoundVars adds to the set the (canonical) bindings of the
+// variables bound by the assignment target e.
+func addBoundVars(set map[*resolve.Binding]bool, e syntax.Expr) {
+	switch e := e.(type) {
+	case *syntax.Ident:
+		set[canonical(binding(e))] = true
+	case *syntax.ParenExpr:
+		addBoundVars(set, e.X)
+	case *syntax.TupleExpr:
+		for _, x := range e.List {
+			addBoundVars(set, x)
+		}
+	case *syntax.ListExpr:
+		for _, x := range e.List {
+			addBoundVars(set, x)
+		}
+	}
+}
+
 // narrowAfterIf adds the narrowings that hold after the if statement
 // because one of its branches cannot complete normally.
 func (c *checker) narrowAfterIf(stmt *syntax.IfStmt) {
 	var facts narrowings
+	var other []syntax.Stmt // the branch that may complete normally
 	switch {
 	case c.terminates(stmt.True):
-		facts = c.facts(stmt.Cond, false)
+		facts, other = c.facts(stmt.Cond, false), stmt.False
 	case c.terminates(stmt.False):
-		facts = c.facts(stmt.Cond, true)
+		facts, other = c.facts(stmt.Cond, true), stmt.True
 	}
 	if len(facts) == 0 {
 		return
 	}
-	// The variable may have been assigned by the other branch.
+	// The variable may have been assigned by the other branch,
+	// and a field by a call or assignment within it.
 	assigned := assignedVars(stmt)
-	maps.DeleteFunc(facts, func(b *resolve.Binding, _ Type) bool { return assigned[b] })
+	mutates := false
+	for _, s := range other {
+		mutates = mutates || mayMutate(s)
+	}
+	maps.DeleteFunc(facts, func(k narrowKey, _ narrowing) bool {
+		return assigned[k.b] || k.path != "" && mutates
+	})
 	c.addNarrowings(facts)
 }
 

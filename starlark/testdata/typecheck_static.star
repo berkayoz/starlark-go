@@ -275,3 +275,21 @@ int_seq[0] = 1 ### `int_seq of type 'IntSeq' does not support item assignment`
 _: bool
 ---
 x: str = int_seq[0] ### `cannot assign type 'int' to 'x' of type 'str'`
+---
+# NarrowingByTruthiness
+def label(tag: str | None, default: str) -> str:
+    return tag or default
+
+def first_len(xs: list[str | None]) -> int:
+    for x in xs:
+        if x:
+            return len(x)
+    return 0
+
+def lens(xs: list[str | None]) -> list[int]:
+    return [len(x) for x in xs if x != None]
+
+def maybe_len(x: str | None) -> int:
+    if not x:
+        return len(x) ### `in call to 'len\(\)', parameter 'x' got value of type 'str \| None'`
+    return len(x)

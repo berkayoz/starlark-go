@@ -109,12 +109,41 @@ def f(x: int | None) -> int:
     return x            # x: int
 ```
 
+A truth test also excludes `None` where the value is known to be
+true (`None` is false), as in `if x:`, `while x:`, `x and ...`, and
+`not x or ...`. (Where the value is false, it may be `None` or another
+false value such as `""`, so nothing is excluded.)
+
 This applies within the branches of an `if` statement or conditional
 expression, within the body of a `while` loop, in the right operand
-of `and` and `or`, and after an `if` statement one of whose branches
-ends with `return`, `break`, `continue`, or a call to `fail`. A
-narrowing ends at the first statement that may assign the variable,
-and does not extend into nested functions or lambdas.
+of `and` and `or`, after an `if` clause of a comprehension (in its
+later clauses and its body, as in `[len(x) for x in xs if x]`), and
+after an `if` statement one of whose branches ends with `return`,
+`break`, `continue`, or a call to `fail`. A narrowing ends at the
+first statement that may assign the variable, and does not extend
+into nested functions or lambdas.
+
+Field paths rooted at a variable, such as `v.a` or `v.a.b`, are
+narrowed in the same way:
+
+```python
+def image(c: Container) -> str:
+    if c.image == None:
+        fail("no image")
+    return c.image      # c.image: str
+```
+
+Since a field may also change through another reference to the same
+value, the narrowing of a field path also ends at the first call (of
+any function, once its arguments have been evaluated) and at the
+first assignment to any field or index (`x.f = y`, `x[k] = y`), and a
+loop or comprehension that contains such a call or assignment ends
+it on entry. Narrowing assumes that reading a field or index, or
+applying an operator, does not itself change any fields.
+
+The result of `x or y` is `x` only if `x` is true, so its type is that
+of `x` without `None`, or that of `y`: `tag or default` is a `str` if
+`tag` is a `str | None` and `default` a `str`.
 
 In a REPL session, the globals defined by previous inputs have the
 types of their current values.
@@ -239,7 +268,10 @@ implementation (see `starlark/builtin_signatures.go`).
 - All options are off by default.
 - `CheckUntypedCalls` (checking the calls of untyped code) is a Go
   extension.
-- Comparisons with `None` narrow the types of variables (see above).
+- Comparisons with `None` and truth tests narrow the types of
+  variables and of field paths rooted at variables (see above), and
+  the type of `x or y` excludes `None` from the type of `x`. Bazel
+  does not narrow types, and gives `x or y` the type of `x | y`.
 - Go executes `load` statements at run time, after compilation, so the
   types of loaded symbols are available only if the application
   executes the loaded modules first and provides their static views

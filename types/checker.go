@@ -46,6 +46,10 @@ type checker struct {
 	// narrowings in effect at the current point (see narrow.go)
 	narrowings narrowings
 
+	// epoch counts the events that end the narrowings of field paths,
+	// such as calls (see narrow.go)
+	epoch int
+
 	// quiet suppresses the reporting of errors, while positive
 	quiet int
 }
@@ -137,7 +141,7 @@ func (c *checker) typeOf(id *syntax.Ident) Type {
 	case resolve.Predeclared:
 		t = c.module.PredeclaredType(id.Name)
 	default:
-		if nt, ok := c.narrowings[canonical(b)]; ok {
+		if nt, ok := c.narrowedVar(canonical(b)); ok {
 			return nt
 		}
 		if c.untypedMode() {
@@ -180,6 +184,9 @@ func (c *checker) infer(e syntax.Expr) Type {
 		return c.table.CastType(e)
 
 	case *syntax.DotExpr:
+		if t := c.narrowedPath(e); t != nil {
+			return t
+		}
 		return Union(c.inferDotUnfolded(e, c.infer(e.X), false)...)
 
 	case *syntax.IndexExpr:
@@ -225,7 +232,10 @@ func (c *checker) infer(e syntax.Expr) Type {
 		return DictRvalue(Union(keys...), Union(values...))
 
 	case *syntax.CallExpr:
-		return c.inferCall(e)
+		t := c.inferCall(e)
+		// The function may change the fields of any value.
+		c.endPathNarrowings()
+		return t
 
 	case *syntax.CondExpr:
 		cond := c.infer(e.Cond)
@@ -609,8 +619,13 @@ func (c *checker) inferBinary(xExpr syntax.Expr, x Type, op syntax.Token, pos sy
 		// The LHS is always evaluated, so if it is Never, so is the
 		// result. Otherwise the result is LHS | RHS; a Never RHS might
 		// not be evaluated due to short-circuiting, so we assume it isn't.
+		// The result of x or y is x only if x is true, and so not
+		// None: tag or default is a str if both operands are.
 		if x == Never {
 			return Never
+		}
+		if op == syntax.OR {
+			x = truthy(x)
 		}
 		return Union(x, y)
 
@@ -986,13 +1001,22 @@ func (c *checker) checkAssignable(lhs, rhs Type, call *syntax.CallExpr, node syn
 }
 
 func (c *checker) inferComprehension(comp *syntax.Comprehension) Type {
+	// The condition of an if clause narrows the types of the
+	// following clauses and the body.
+	saved := c.narrowings
+	defer func() { c.narrowings = saved }()
+	c.endPathNarrowingsIfMutates(comp)
 	for _, clause := range comp.Clauses {
 		switch clause := clause.(type) {
 		case *syntax.ForClause:
+			bound := make(map[*resolve.Binding]bool)
+			addBoundVars(bound, clause.Vars)
+			c.forget(func(k narrowKey) bool { return bound[k.b] })
 			c.checkForClause(clause.Vars, clause.X, "comprehension 'for' clause")
 		case *syntax.IfClause:
 			// Infer only to check. Every type has a truth value.
 			c.infer(clause.Cond)
+			c.addNarrowings(c.facts(clause.Cond, true))
 		}
 	}
 	if entry, ok := comp.Body.(*syntax.DictEntry); ok {
@@ -1202,8 +1226,13 @@ func (c *checker) stmts(stmts []syntax.Stmt) {
 	for _, stmt := range stmts {
 		c.forgetAssigned(stmt)
 		c.stmt(stmt)
-		if stmt, ok := stmt.(*syntax.IfStmt); ok {
+		switch stmt := stmt.(type) {
+		case *syntax.IfStmt:
 			c.narrowAfterIf(stmt)
+		case *syntax.AssignStmt:
+			if assignsFieldOrIndex(stmt.LHS) {
+				c.endPathNarrowings()
+			}
 		}
 	}
 	c.narrowings = saved
@@ -1250,6 +1279,7 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 		}
 
 	case *syntax.ForStmt:
+		c.endPathNarrowingsIfMutates(stmt)
 		if c.checks() {
 			c.checkForClause(stmt.Vars, stmt.X, "'for' loop")
 		}
@@ -1258,6 +1288,7 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 		c.stmts(stmt.Body)
 
 	case *syntax.WhileStmt:
+		c.endPathNarrowingsIfMutates(stmt)
 		if c.checks() {
 			c.infer(stmt.Cond)
 		}

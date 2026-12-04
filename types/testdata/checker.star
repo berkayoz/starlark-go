@@ -1089,6 +1089,243 @@ def f(x: int | None, xs: list[int]) -> int:
             return 0
     return x ### `:12: f\(\) declares return type 'int' but may return 'int \| None'`
 ---
+# narrowing by truthiness: a true value is not None
+def f(x: int | None) -> int:
+    if x:
+        return x
+    return 0
+---
+slen: Callable[[str], int]
+def f(x: str | None) -> int:
+    while x:
+        return slen(x)
+    return 0
+---
+slen: Callable[[str], int]
+def f(x: str | None) -> bool | str | None:
+    return x and slen(x) > 0  # (the result may also be x, which is falsy)
+---
+slen: Callable[[str], int]
+def f(x: str | None) -> bool:
+    return not x or slen(x) > 0
+---
+stop: Callable[[str], Never]
+
+def f(x: str | None) -> str:
+    if not x:
+        stop("no x")
+    return x
+---
+slen: Callable[[str], int]
+def f(x: str | None, y: str | None) -> int:
+    if x and y:
+        return slen(x) + slen(y)
+    return 0
+---
+# narrowing by truthiness: not where the value is false (it may be "" or None)
+slen: Callable[[str], int]
+def f(x: str | None) -> int:
+    if not x:
+        return slen(x) ### `in call to 'slen\(\)', parameter #1 got value of type 'str \| None'`
+    return 0
+---
+slen: Callable[[str], int]
+def f(x: str | None, y: str | None) -> int:
+    if x or y:
+        return slen(x) ### `in call to 'slen\(\)', parameter #1 got value of type 'str \| None'`
+    return 0
+---
+# x or y: the result is x only if x is true, so not None
+def f(tag: str | None, default: str) -> str:
+    return tag or default
+---
+def f(tag: str | None, n: int | None) -> int | str:
+    return tag or n ### `:12: f\(\) declares return type 'int \| str' but may return 'int \| str \| None'`
+---
+def f(tag: str | None) -> str:
+    return tag and "x" ### `:12: f\(\) declares return type 'str' but may return 'str \| None'`
+---
+x: str = cast(str | None, None) or "default"
+---
+# narrowing in comprehensions: an if clause narrows the following
+# clauses and the body
+def f(xs: list[int | None]) -> list[int]:
+    return [x + 1 for x in xs if x != None]
+---
+slen: Callable[[str], int]
+def f(xs: list[str | None]) -> list[int]:
+    return [slen(x) for x in xs if x]
+---
+slen: Callable[[str], int]
+def f(xs: list[str | None]) -> dict[str, int]:
+    return {x: slen(x) for x in xs if x != None}
+---
+slen: Callable[[str], int]
+def f(xs: list[str | None]) -> list[int]:
+    return [n for x in xs if x != None for n in [slen(x)] if n > 0]
+---
+slen: Callable[[str], int]
+def f(xs: list[str | None]) -> list[int]:
+    return [slen(x) for x in xs] ### `in call to 'slen\(\)', parameter #1 got value of type 'str \| None'`
+---
+slen: Callable[[str], int]
+def f(xs: list[str | None]) -> list[int]:
+    return [slen(x) for x in xs if x != None for x in xs] ### `in call to 'slen\(\)', parameter #1 got value of type 'str \| None'`
+---
+def f(xs: list[str | None]) -> str | None:
+    ys = [x for x in xs if x != None]
+    return xs[0]  # the narrowing ends with the comprehension
+---
+# narrowing of field paths rooted at variables
+# option:foo
+type Inner = struct[{"b": int}]
+
+def f(v: struct[{"a": Inner | None}]) -> int:
+    if v.a != None:
+        return v.a.b
+    return 0
+---
+# option:foo
+def f(v: struct[{"a": struct[{"b": int | None}] | None}]) -> int:
+    if v.a != None and v.a.b != None:
+        return v.a.b
+    if v.a and v.a.b:
+        return v.a.b + 1
+    return 0
+---
+# option:foo
+slen: Callable[[str], int]
+stop: Callable[[str], Never]
+
+def f(v: struct[{"a": str | None}]) -> int:
+    if v.a == None:
+        stop("no a")
+    n: int = slen(v.a)
+    return n
+---
+# option:foo
+def f(vs: list[struct[{"a": str | None}]]) -> list[str]:
+    return [v.a for v in vs if v.a != None]
+---
+# option:foo
+def f(v: struct[{"a": str | None}]) -> str:
+    return v.a if v.a != None else ""
+---
+# field paths: the narrowing ends at a call, which may change the field
+# option:foo
+slen: Callable[[str], int]
+def g() -> None:
+    pass
+
+def f(v: struct[{"a": str | None}]) -> int:
+    if v.a != None:
+        n = slen(v.a)  # the narrowing applies to the arguments of the call
+        g()
+        return n + slen(v.a) ### `in call to 'slen\(\)', parameter #1 got value of type 'str \| None'`
+    return 0
+---
+# option:foo
+slen: Callable[[str], int]
+def g() -> bool:
+    return 1 > 0
+
+def f(v: struct[{"a": str | None}]) -> int:
+    if v.a != None and g():
+        return slen(v.a) ### `in call to 'slen\(\)', parameter #1 got value of type 'str \| None'`
+    if g() and v.a != None:
+        return slen(v.a)  # the test follows the call
+    return 0
+---
+# option:foo
+slen: Callable[[str], int]
+def g() -> bool:
+    return 1 > 0
+
+def f(v: struct[{"a": str | None}]) -> int:
+    if v.a != None:
+        if g():
+            pass
+        return slen(v.a) ### `in call to 'slen\(\)', parameter #1 got value of type 'str \| None'`
+    return 0
+---
+# option:foo
+def g(x: int) -> int:
+    return x
+
+def f(v: struct[{"a": int | None}]) -> int:
+    if v.a != None:
+        x = (v.a > 0 and g(1)) or 2
+        return v.a ### `:16: f\(\) declares return type 'int' but may return 'int \| None'`
+    return 0
+---
+# field paths: the narrowing ends at an assignment to any field or index
+# option:foo
+def f(v: MutableFoo[int | None], w: MutableFoo[int | None], d: dict[str, int]) -> int:
+    if v.f != None:
+        w.f = None  # w may be v
+        return v.f ### `:16: f\(\) declares return type 'int' but may return 'int \| None'`
+    if v.f != None:
+        d["x"] = 1
+        return v.f ### `:16: f\(\) declares return type 'int' but may return 'int \| None'`
+    if v.f != None:
+        x = 1
+        return v.f  # assigning a variable is harmless
+    return 0
+---
+# field paths: the narrowing ends on entry to a loop that may call a function
+# option:foo
+def g() -> None:
+    pass
+
+def f(v: struct[{"a": int | None}], xs: list[int]) -> int:
+    t = 0
+    if v.a != None:
+        for x in xs:
+            t += v.a  # no call
+    if v.a != None:
+        for x in xs:
+            t += v.a ### `operator '\+=' cannot be applied to types 'int' and 'int \| None'`
+            g()
+    while v.a != None:
+        t += v.a  # the condition is tested after each call
+        g()
+    return t
+---
+# field paths: the narrowing ends when the root variable may be assigned
+# option:foo
+def f(v: struct[{"a": int | None}], w: struct[{"a": int | None}]) -> int:
+    if v.a != None:
+        v = w
+        return v.a ### `:16: f\(\) declares return type 'int' but may return 'int \| None'`
+    return 0
+---
+# field paths: not after an if statement whose other branch may call a function
+# option:foo
+def g() -> None:
+    pass
+
+def f(v: struct[{"a": int | None}], c: bool) -> int:
+    if v.a == None:
+        return 0
+    else:
+        g()
+    return v.a ### `:12: f\(\) declares return type 'int' but may return 'int \| None'`
+---
+# field paths: a nested function's calls do not end the narrowing,
+# but the narrowing does not apply within it
+# option:foo
+def g() -> None:
+    pass
+
+def f(v: struct[{"a": int | None}]) -> int:
+    if v.a != None:
+        h = lambda: g()
+        def k() -> int:
+            g()
+            return v.a ### `:20: k\(\) declares return type 'int' but may return 'int \| None'`
+        return v.a
+    return 0
+---
 # app_collection_index option:collections
 # An application-defined type is indexed through its first collection
 # supertype, and by constant string keys as it specifies (HasConstIndex).
