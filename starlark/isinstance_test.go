@@ -27,7 +27,14 @@ func TestIsInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	vals := v.(*List).elems
-	// Frozen empty collections have different types.
+	// Frozen collections have different (rvalue) types,
+	// so check frozen copies of all the values too.
+	frozen, err := EvalOptions(opts, new(Thread), "values", values, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen.Freeze()
+	vals = append(vals, frozen.(*List).elems...)
 	for _, x := range []Value{NewList(nil), NewDict(0), NewSet(0)} {
 		x.Freeze()
 		vals = append(vals, x)
@@ -48,6 +55,9 @@ func TestIsInstance(t *testing.T) {
 		"Mapping", "Mapping[str, int]", "Mapping[Any, Any]", "Mapping[int, Sequence[int]]",
 		"tuple", "tuple[()]", "tuple[int]", "tuple[int, str]", "tuple[int, ...]", "tuple[Any, ...]",
 		"Callable", "Collection | None", "Sequence | int", "Type",
+		"list[str]", "list[int | None]", "list[list[int | None]]", "dict[str, str]", "dict[str, int | None]",
+		"dict[str, list[int] | None]", "Mapping[str, str]", "Mapping[int | str, int | None]",
+		"set[str]", "set[int | str | None]", "Collection[int | str | None]",
 	} {
 		typ, err := types.ParseType(s, nil)
 		if err != nil {
@@ -98,9 +108,12 @@ func referenceStarlarkType(x Value) types.Type {
 	case *List:
 		if len(x.elems) == 0 {
 			if x.frozen {
-				return types.List(types.Never)
+				return types.ListRvalue(types.Never)
 			}
 			return types.List(types.Any)
+		}
+		if x.frozen {
+			return types.ListRvalue(union(x.elems))
 		}
 		return types.List(union(x.elems))
 	case Tuple:
@@ -112,7 +125,7 @@ func referenceStarlarkType(x Value) types.Type {
 	case *Dict:
 		if x.Len() == 0 {
 			if x.ht.frozen {
-				return types.Dict(types.Never, types.Never)
+				return types.DictRvalue(types.Never, types.Never)
 			}
 			return types.Dict(types.Any, types.Any)
 		}
@@ -121,11 +134,14 @@ func referenceStarlarkType(x Value) types.Type {
 			keys = append(keys, item[0])
 			values = append(values, item[1])
 		}
+		if x.ht.frozen {
+			return types.DictRvalue(union(keys), union(values))
+		}
 		return types.Dict(union(keys), union(values))
 	case *Set:
 		if x.Len() == 0 {
 			if x.ht.frozen {
-				return types.Set(types.Never)
+				return types.SetRvalue(types.Never)
 			}
 			return types.Set(types.Any)
 		}
@@ -133,7 +149,63 @@ func referenceStarlarkType(x Value) types.Type {
 		for e := x.ht.head; e != nil; e = e.next {
 			elems = append(elems, e.key)
 		}
+		if x.ht.frozen {
+			return types.SetRvalue(union(elems))
+		}
 		return types.Set(union(elems))
 	}
 	return StarlarkType(x) // not a collection
+}
+
+// TestIsInstanceFrozen checks that frozen collections are treated
+// covariantly by dynamic checks, since they cannot be mutated.
+func TestIsInstanceFrozen(t *testing.T) {
+	opts := &syntax.FileOptions{Set: true}
+	for _, test := range []struct {
+		value, typ     string
+		frozen, thawed bool // whether isInstance holds when frozen, and when not
+	}{
+		// Empty collections: Never elements when frozen, Any otherwise.
+		{"{}", "dict[str, int]", true, true},
+		{"{}", "Mapping[str, str]", true, true},
+		{"[]", "list[str]", true, true},
+		{"set()", "set[str]", true, true},
+		{"[]", "tuple[str, ...]", false, false},
+		// Non-empty collections: covariant only when frozen.
+		{`{"a": 1}`, "dict[str, int | None]", true, false},
+		{`{"a": 1}`, "dict[str | int, int]", true, false},
+		{`{"a": 1}`, "Mapping[str | int, int]", true, false}, // (Mapping is invariant in K)
+		{`{"a": 1}`, "Mapping[str, int | None]", true, true},
+		{`{"a": 1}`, "dict[str, str]", false, false},
+		{`["a"]`, "list[str | None]", true, false},
+		{`[["a"]]`, "list[list[str | None]]", true, false},
+		{`["a"]`, "list[int]", false, false},
+		{`["a"]`, "Sequence[str | None]", true, true},
+		{`set(["a"])`, "set[str | None]", true, false},
+		{`set(["a"])`, "Collection[str | None]", true, true},
+		// Rvalue types are not assignable to other kinds of collection.
+		{`["a"]`, "dict[str, str]", false, false},
+		{`{"a": 1}`, "list[str]", false, false},
+		{`set(["a"])`, "list[str]", false, false},
+	} {
+		typ, err := types.ParseType(test.typ, nil)
+		if err != nil {
+			t.Fatalf("ParseType(%q): %v", test.typ, err)
+		}
+		for _, freeze := range []bool{false, true} {
+			v, err := EvalOptions(opts, new(Thread), "value", test.value, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := test.thawed
+			if freeze {
+				v.Freeze()
+				want = test.frozen
+			}
+			if got := isInstance(v, typ); got != want {
+				t.Errorf("isInstance(%s [frozen=%t], %s) = %t, want %t (type %s)",
+					test.value, freeze, test.typ, got, want, StarlarkType(v))
+			}
+		}
+	}
 }

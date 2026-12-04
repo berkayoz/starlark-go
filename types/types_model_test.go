@@ -215,6 +215,19 @@ func TestAssignabilityCollectionSubtypes(t *testing.T) {
 		strictlyAssignable(types.Set(types.Str), types.Collection(types.Str)),
 		incomparable(types.Set(types.Str), types.Sequence(types.Str)),
 
+		// Set rvalues (the types of frozen sets) are covariant,
+		// like list and dict rvalues.
+		strictlyAssignable(types.SetRvalue(types.Never), // empty frozen set
+			types.Set(types.Int),
+			types.Collection(types.Int)),
+		strictlyAssignable(types.SetRvalue(types.Int),
+			types.Set(intOrStr),
+			types.Collection(intOrStr)),
+		incomparable(types.SetRvalue(types.Any), types.List(types.Any)),
+		incomparable(types.SetRvalue(types.Any), types.Sequence(types.Any)),
+		incomparable(types.SetRvalue(types.Any), types.Dict(types.Any, types.Any)),
+		incomparable(types.SetRvalue(types.Any), new(customSequence)),
+
 		strictlyAssignable(types.DictRvalue(types.Never, types.Never), // empty dict literal
 			types.Dict(types.Str, types.Int),
 			types.Mapping(types.Str, types.Int),

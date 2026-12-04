@@ -26,6 +26,7 @@ func TestEncodeDecodeType(t *testing.T) {
 		mustParseType(t, "Callable | Callable[[int], str] | Callable[..., None]"),
 		types.ListRvalue(types.Int),
 		types.DictRvalue(types.Str, types.Never),
+		types.SetRvalue(types.Int),
 		types.Struct(map[string]types.Type{"a": types.Int, "b": types.Str}),
 		types.PartialStruct(map[string]types.Type{"a": types.Int}),
 		types.AnyStruct,

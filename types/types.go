@@ -824,6 +824,7 @@ const (
 	orderList
 	orderMapping
 	orderSequence
+	orderSetRvalue
 	orderSet
 	orderSimpleCallable
 	orderStruct
@@ -872,6 +873,9 @@ func orderOf(t Type) unionOrder {
 	case *SequenceType:
 		return orderSequence
 	case *SetType:
+		if t.rvalue {
+			return orderSetRvalue
+		}
 		return orderSet
 	case *SimpleCallableType:
 		return orderSimpleCallable

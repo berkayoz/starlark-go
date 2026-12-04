@@ -268,3 +268,51 @@ func TestListMethodTypes(t *testing.T) {
 		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// TestDynamicTypeCheckFrozenCollections checks that frozen collections,
+// such as the globals of a previously executed module, are treated
+// covariantly, as by the static checker, since they cannot be mutated.
+func TestDynamicTypeCheckFrozenCollections(t *testing.T) {
+	ev := newDynEval(t)
+	// The globals of this chunk are frozen once it has executed.
+	ev.exec(
+		`m = {}`,
+		`l = []`,
+		`s = set()`,
+		`cfg = {"image": "nginx", "tag": "1.0"}`,
+		`names = ["a", "b"]`,
+	)
+	ev.exec(
+		`def f(x: Mapping[str, str]) -> int:`,
+		`    return len(x)`,
+		`def g(x: dict[str, str]) -> int:`,
+		`    return len(x)`,
+		`def h(x: list[str]) -> int:`,
+		`    return len(x)`,
+		`def k(x: set[str]) -> int:`,
+		`    return len(x)`,
+		`def opt(x: dict[str, str | None], y: list[str | None]) -> int:`,
+		`    return len(x) + len(y)`,
+		`f(m)`,
+		`g(m)`,
+		`h(l)`,
+		`k(s)`,
+		`f(cfg)`,
+		`opt(cfg, names)`,
+	)
+	// An unfrozen collection is still invariant.
+	ev.assertExecThrows(
+		`in call to opt(), parameter 'x' got value of type 'dict[str, str]', want 'dict[str, str | None]'`,
+		`def opt(x: dict[str, str | None]) -> int:`,
+		`    return len(x)`,
+		`d = {"a": "b"}`,
+		`opt(d)`,
+	)
+	// A frozen collection must still have suitable elements.
+	ev.assertExecThrows(
+		`in call to h(), parameter 'x' got value of type 'list[str]', want 'list[int]'`,
+		`def h(x: list[int]) -> int:`,
+		`    return len(x)`,
+		`h(names)`,
+	)
+}

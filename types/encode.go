@@ -102,6 +102,7 @@ func (e *typeEncoder) typ(t Type) error {
 		return e.types([]Type{t.key, t.value})
 	case *SetType:
 		e.tag('S')
+		e.bool(t.rvalue)
 		return e.typ(t.elem)
 	case *FixedTupleType:
 		e.tag('P')
@@ -395,7 +396,8 @@ func (d *typeDecoder) typ() Type {
 		k, v := d.pair()
 		return mkDict(k, v, rvalue)
 	case 'S':
-		return Set(d.typ())
+		rvalue := d.bool()
+		return mkSet(d.typ(), rvalue)
 	case 'P':
 		return Tuple(d.types()...)
 	case 'H':

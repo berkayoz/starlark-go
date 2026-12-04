@@ -309,33 +309,64 @@ func (t *DictType) Field(name string, ctx Context) Type { return builtinField(t,
 // -- set --
 
 // A SetType is the type of a set, set[T].
-//
-// TODO(bazel#27370): add an rvalue variant.
+// See [ListType] for a discussion of rvalue types.
 type SetType struct {
 	Base
 	internedType
-	elem Type
+	elem   Type
+	rvalue bool
 }
 
 // Set returns the type set[elem].
-func Set(elem Type) *SetType {
+func Set(elem Type) *SetType { return mkSet(elem, false) }
+
+// SetRvalue returns the rvalue type set[elem]; see [ListRvalue].
+func SetRvalue(elem Type) *SetType { return mkSet(elem, true) }
+
+func mkSet(elem Type, rvalue bool) *SetType {
 	return intern(
-		func() internKey { return keyFor("set", elem) },
-		func() *SetType { return &SetType{elem: elem} })
+		func() internKey { k := keyFor("set", elem); k.rvalue = rvalue; return k },
+		func() *SetType { return &SetType{elem: elem, rvalue: rvalue} })
 }
 
-func (t *SetType) ElemType() Type                { return t.elem }
-func (t *SetType) String() string                { return "set[" + t.elem.String() + "]" }
-func (t *SetType) Lvalue() Type                  { return Set(Lvalue(t.elem)) }
-func (t *SetType) Supertypes(ctx Context) []Type { return []Type{Collection(t.elem)} }
+func (t *SetType) ElemType() Type { return t.elem }
+func (t *SetType) IsRvalue() bool { return t.rvalue }
+func (t *SetType) String() string { return "set[" + t.elem.String() + "]" }
+func (t *SetType) Lvalue() Type   { return Set(Lvalue(t.elem)) }
+func (t *SetType) Rvalue() Type   { return SetRvalue(t.elem) }
+func (t *SetType) Supertypes(ctx Context) []Type {
+	if t.rvalue {
+		return []Type{Set(t.elem), Collection(t.elem)}
+	}
+	return []Type{Collection(t.elem)}
+}
 
-// AssignableFrom reports whether t2 may be assigned to this set type.
-// A set type is invariant in its element type.
+// AssignableFrom reports whether t2 may be assigned to this set type:
+// an rvalue whose element type is assignable (covariance), or a set
+// whose element type is consistent (invariance).
 func (t *SetType) AssignableFrom(t2 Type, ctx Context) bool {
-	that, ok := t2.(*SetType)
-	return ok && ConsistentEquals(t.elem, that.elem, ctx)
+	that, ok := t2.(collectionLike)
+	if !ok {
+		return false
+	}
+	if that.isRvalueAssignableTo(t, ctx) {
+		return true
+	}
+	s, ok := that.(*SetType)
+	return ok && s.rvalue == t.rvalue && ConsistentEquals(t.elem, s.elem, ctx)
 }
-func (t *SetType) isRvalueAssignableTo(that collectionLike, ctx Context) bool { return false }
+
+func (t *SetType) isRvalueAssignableTo(that collectionLike, ctx Context) bool {
+	if !t.rvalue {
+		return false
+	}
+	// Covariant in element type; assignable only to sets and Collection.
+	switch that.(type) {
+	case *SetType, *CollectionType:
+		return AssignableFrom(that.ElemType(), t.elem, ctx)
+	}
+	return false
+}
 
 func (t *SetType) Field(name string, ctx Context) Type { return builtinField(t, name, ctx) }
 

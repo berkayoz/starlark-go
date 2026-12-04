@@ -81,6 +81,13 @@ Literals and other new, unaliased values have *rvalue* types that are
 covariant, so `x: list[int | str] = [1, 2]` is allowed although
 `list[int]` is not assignable to `list[int | str]`.
 
+Frozen lists, dicts, and sets also have rvalue types (see
+`starlark.StarlarkType` below): since a frozen value cannot be
+mutated, treating it covariantly is sound. So the frozen value `{}`
+of a loaded module's global, or of a predeclared configuration value,
+is an instance of `dict[str, str]` and of `Mapping[str, str]`, and the
+frozen `["a"]` is an instance of `list[str | None]`.
+
 ## Static checking
 
 Static checking applies only to *typed code*: functions whose
@@ -178,6 +185,12 @@ implementation (see `starlark/builtin_signatures.go`).
   dynamic checking. Application values may implement
   `starlark.TypedValue` to declare their type, and
   `starlark.TypeConstructorValue` to be usable within type expressions.
+  The type of a list, dict, or set is computed from its elements. An
+  unfrozen one has an ordinary (invariant) type; if empty, its element
+  types are `Any`. A frozen one has the covariant rvalue type
+  (`types.ListRvalue`, `types.DictRvalue`, `types.SetRvalue`), whose
+  element types are `Never` if it is empty. The type of a loaded
+  symbol, being that of a frozen value, is likewise covariant.
 - Application-defined types (which embed `types.Base`) customize their
   behavior by implementing optional interfaces such as
   `types.HasFields` and `types.HasSupertypes`. Such a type is callable
@@ -224,7 +237,13 @@ implementation (see `starlark/builtin_signatures.go`).
   to `FileProgramLoader`; otherwise loaded symbols are untyped. The
   type of a loaded symbol is that of its value (`StarlarkType`), not
   the type declared in its module: for example, a global `x: list[int] = []`
-  of a loaded (and therefore frozen) module has type `list[Never]`.
+  of a loaded (and therefore frozen) module has the rvalue type
+  `list[Never]`, which is assignable to `list[int]`.
+- Frozen lists, dicts, and sets have covariant (rvalue) types, both
+  in dynamic checks and as loaded symbols. Bazel has no notion of the
+  type of a frozen value.
+- `set` has an rvalue type (`types.SetRvalue`), like `list` and `dict`;
+  it is used only for frozen sets.
 - Type checking of expressions evaluated by `EvalExprOptions` is not
   performed.
 - Bazel-specific types (providers, `Label`, `select`, rule attributes)

@@ -282,3 +282,50 @@ deploy("web", replica = 3)
 		t.Errorf("got errors:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// The values of a loaded module are frozen, so its collections have
+// covariant (rvalue) types, both statically and dynamically: an empty
+// dict may be passed where a dict[str, str] is wanted.
+func TestLoadFrozenCollections(t *testing.T) {
+	opts := staticOpts()
+	opts.DynamicTypeCheck = true
+	env := newLoadEnv(t, opts, map[string]string{
+		"config.star": `
+labels: dict[str, str] = {}
+args: list[str] = []
+ports = {"http": 80}
+`,
+		"b.star": `
+load("config.star", "labels", "args", "ports")
+
+def f(x: Mapping[str, str]) -> int:
+    return len(x)
+
+def g(x: list[str], y: dict[str, int | None]) -> int:
+    return len(x) + len(y)
+
+n = f(labels) + g(args, ports)
+`,
+		"bad.star": `
+load("config.star", "ports")
+
+def f(x: Mapping[str, str]) -> int:
+    return len(x)
+
+f(ports)  # static error
+`,
+	})
+	g, err := env.exec("b.star")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := g["n"].String(); got != "1" {
+		t.Errorf("n = %s, want 1", got)
+	}
+	_, err = env.exec("bad.star")
+	got := strings.Join(staticTypeErrors(t, err), "\n")
+	want := "bad.star:7:3: in call to 'f()', parameter 'x' got value of type 'dict[str, int]', want 'Mapping[str, str]'"
+	if got != want {
+		t.Errorf("got errors:\n%s\nwant:\n%s", got, want)
+	}
+}

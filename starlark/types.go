@@ -128,6 +128,14 @@ const maxTypeDepth = 50
 // dynamic type checking: for example, list[int | str] for [1, "a"].
 // Values of application-defined types that do not implement
 // [TypedValue] have type Any.
+//
+// The type of a frozen list, dict, or set is an rvalue type (see
+// [types.Lvalue]), which is covariant: a frozen value cannot be
+// mutated, so it cannot violate the type of another reference to
+// it. For example, a frozen {} (whose type is dict[Never, Never]) is
+// an instance of dict[str, int], and a frozen ["a"] of
+// list[str | None]. The type of an unfrozen list, dict, or set is an
+// ordinary (invariant) type; if it is empty, its element types are Any.
 func StarlarkType(x Value) types.Type {
 	return starlarkType(x, 0)
 }
@@ -152,14 +160,17 @@ func starlarkType(x Value, depth int) types.Type {
 	case *List:
 		if len(x.elems) == 0 {
 			if x.frozen {
-				return types.List(types.Never)
+				return emptyFrozenList
 			}
-			return types.List(types.Any)
+			return listOfAny
 		}
 		var buf [4]types.Type
 		elems := buf[:0]
 		for _, e := range x.elems {
 			elems = addType(elems, starlarkType(e, depth+1))
+		}
+		if x.frozen {
+			return types.ListRvalue(types.Union(elems...))
 		}
 		return types.List(types.Union(elems...))
 	case Tuple:
@@ -171,9 +182,9 @@ func starlarkType(x Value, depth int) types.Type {
 	case *Dict:
 		if x.Len() == 0 {
 			if x.ht.frozen {
-				return types.Dict(types.Never, types.Never)
+				return emptyFrozenDict
 			}
-			return types.Dict(types.Any, types.Any)
+			return dictOfAny
 		}
 		var kbuf, vbuf [4]types.Type
 		keys, values := kbuf[:0], vbuf[:0]
@@ -181,18 +192,24 @@ func starlarkType(x Value, depth int) types.Type {
 			keys = addType(keys, starlarkType(e.key, depth+1))
 			values = addType(values, starlarkType(e.value, depth+1))
 		}
+		if x.ht.frozen {
+			return types.DictRvalue(types.Union(keys...), types.Union(values...))
+		}
 		return types.Dict(types.Union(keys...), types.Union(values...))
 	case *Set:
 		if x.Len() == 0 {
 			if x.ht.frozen {
-				return types.Set(types.Never)
+				return emptyFrozenSet
 			}
-			return types.Set(types.Any)
+			return setOfAny
 		}
 		var buf [4]types.Type
 		elems := buf[:0]
 		for e := x.ht.head; e != nil; e = e.next {
 			elems = addType(elems, starlarkType(e.key, depth+1))
+		}
+		if x.ht.frozen {
+			return types.SetRvalue(types.Union(elems...))
 		}
 		return types.Set(types.Union(elems...))
 	case rangeValue:
@@ -602,14 +619,23 @@ func structIsInstance(s TypedStruct, t *types.StructType) bool {
 // types replaced by Any, or nil if x is not a list, dict, or set.
 // The shallow type is a gradual approximation of the type of x: if a
 // type is not assignable from it, neither is it assignable from the
-// type of x.
+// type of x. Like the type of x, it is an rvalue type if x is frozen.
 func shallowType(x Value) types.Type {
-	switch x.(type) {
+	switch x := x.(type) {
 	case *List:
+		if x.frozen {
+			return frozenListOfAny
+		}
 		return listOfAny
 	case *Dict:
+		if x.ht.frozen {
+			return frozenDictOfAny
+		}
 		return dictOfAny
 	case *Set:
+		if x.ht.frozen {
+			return frozenSetOfAny
+		}
 		return setOfAny
 	}
 	return nil
@@ -619,6 +645,14 @@ var (
 	listOfAny = types.List(types.Any)
 	dictOfAny = types.Dict(types.Any, types.Any)
 	setOfAny  = types.Set(types.Any)
+
+	frozenListOfAny = types.ListRvalue(types.Any)
+	frozenDictOfAny = types.DictRvalue(types.Any, types.Any)
+	frozenSetOfAny  = types.SetRvalue(types.Any)
+
+	emptyFrozenList = types.ListRvalue(types.Never)
+	emptyFrozenDict = types.DictRvalue(types.Never, types.Never)
+	emptyFrozenSet  = types.SetRvalue(types.Never)
 
 	// unconstrained holds the collection types whose type arguments
 	// are all Any. Such a type accepts a collection of a suitable kind
