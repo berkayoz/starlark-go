@@ -177,6 +177,9 @@ func (e *typeEncoder) term(t Term) error {
 		e.tag('e')
 	case emptyTupleTerm:
 		e.tag('(')
+	case StringTerm:
+		e.tag('q')
+		e.str(t.Value)
 	case *TypeList:
 		e.tag('l')
 		e.int(len(t.Terms))
@@ -472,6 +475,8 @@ func (d *typeDecoder) term() Term {
 		return Ellipsis
 	case '(':
 		return EmptyTupleTerm
+	case 'q':
+		return StringTerm{d.str()}
 	case 'l':
 		terms := make([]Term, d.count())
 		for i := range terms {

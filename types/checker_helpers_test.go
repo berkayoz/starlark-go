@@ -197,15 +197,46 @@ var (
 	}
 )
 
+// valuesConstructor is the constructor of Values: applied to a
+// string literal, a path within a Values mapping, it yields the type
+// of the value at that path, as in Values["image.tag"].
+type valuesConstructor struct{}
+
+var valuesPaths = map[string]types.Type{
+	"image.tag":  types.Str,
+	"replicas":   types.Int,
+	"ports[]":    types.Int,
+	"labels.app": types.Union(types.Str, types.None),
+}
+
+func (valuesConstructor) String() string { return "Values" }
+func (valuesConstructor) Apply(args []types.Term) (types.Type, error) {
+	switch len(args) {
+	case 0:
+		return valuesT, nil
+	case 1:
+		path, ok := args[0].(types.StringTerm)
+		if !ok {
+			return nil, fmt.Errorf("in application to Values, got '%s', expected a path string", args[0])
+		}
+		if t, ok := valuesPaths[path.Value]; ok {
+			return t, nil
+		}
+		return nil, fmt.Errorf("Values has no path %q", path.Value)
+	}
+	return nil, fmt.Errorf("Values[] accepts at most 1 argument but got %d", len(args))
+}
+
 // useCollectionsModule predeclares the application-defined
 // collection types Obj, Values, Derived, IntSeq, IntBag, Pair, Point,
-// and Pod.
+// and Pod. Values also accepts a path argument (see valuesConstructor).
 func useCollectionsModule(h *harness) {
 	h.module.predeclared = map[string]types.Constructor{"struct": types.StructConstructor}
 	for _, t := range []*collType{objT, valuesT, derivedT, intSeqT, intBagT, pairT, pointT} {
 		h.module.predeclared[t.name] = types.WrapType(t.name, t)
 	}
 	h.module.predeclared[podT.name] = types.WrapType(podT.name, podT)
+	h.module.predeclared["Values"] = valuesConstructor{}
 }
 
 // useUntypedCallsModule enables CheckUntypedCalls, and predeclares

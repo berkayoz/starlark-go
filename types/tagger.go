@@ -254,6 +254,13 @@ func (tg *tagger) term(e syntax.Expr, typeParams map[*resolve.Binding]int) Term 
 	case *syntax.Ellipsis:
 		return Ellipsis
 
+	case *syntax.Literal:
+		// A string literal, which the parser permits as a type
+		// argument for the use of application-defined constructors.
+		if e.Token == syntax.STRING {
+			return StringTerm{e.Value.(string)}
+		}
+
 	case *syntax.TupleExpr:
 		if len(e.List) == 0 {
 			return EmptyTupleTerm

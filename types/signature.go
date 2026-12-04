@@ -80,6 +80,10 @@ func evalTerm(e syntax.Expr, env map[string]Constructor) (Term, error) {
 		return Union(xt, yt), nil
 	case *syntax.Ellipsis:
 		return Ellipsis, nil
+	case *syntax.Literal:
+		if e.Token == syntax.STRING {
+			return StringTerm{e.Value.(string)}, nil
+		}
 	case *syntax.TupleExpr:
 		return EmptyTupleTerm, nil
 	case *syntax.ListExpr:

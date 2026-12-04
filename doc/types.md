@@ -49,6 +49,12 @@ y = cast(list[int], x)   # static assertion; dynamically, just x
   `C[args...]`, whose arguments may be types, lists of types
   (`Callable[[int], str]`), dicts of types (`struct[{"x": int}]`),
   `()` (`tuple[()]`), string literals, or `...` (`tuple[int, ...]`).
+- A string literal argument is passed to the constructor as a
+  `types.StringTerm`. The built-in constructors reject it (`list["x"]`
+  is an error: "got string literal "x", expected a type"), but an
+  application-defined constructor may accept it, for example as a
+  path within a value: `Values["image.tag"]`,
+  `ServiceMonitor["spec.endpoints[]"]`.
 - Lambda parameters cannot be annotated.
 - `type` is a soft keyword (it may still be used as an identifier).
   `cast` and `isinstance` are keywords when type syntax is enabled.
@@ -294,6 +300,9 @@ implementation (see `starlark/builtin_signatures.go`).
 - Application-defined types may be collections, through their
   `Mapping`, `Sequence`, or `Collection` supertypes, and may give
   specific types to constant string keys (`types.HasConstIndex`).
+- String literal type arguments are passed to type constructors
+  (`types.StringTerm`), so that application-defined constructors may
+  accept them; this is a Go extension.
 - Application-defined types may accept, on assignment to a field or
   constant key, other values than those read from it
   (`types.HasSetFieldType`, `types.HasSetIndexType`).

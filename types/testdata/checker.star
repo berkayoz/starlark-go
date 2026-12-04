@@ -1430,6 +1430,32 @@ pod_or_map["name"] = "web"
 pod_or_map["container"] = {} ### `cannot assign type 'dict\[Never, Never\]' to 'pod_or_map\["container"\]' which expects a value satisfying all of the 2 types \['str', 'dict\[str, Any\] \| struct\[{"image": str}\] \| None'\]`
 pod_or_map["replicas"] += 1 ### `operator '\+=' cannot be applied to types 'str' and 'int'`
 ---
+# string_type_args option:collections
+# String literal type arguments are passed to application-defined
+# constructors, which may accept them, for example as paths.
+tag: Values["image.tag"] = "1.0"
+replicas: Values["replicas"] = 3
+port: Values["ports[]"] = "http" ### `cannot assign type 'str' to 'port' of type 'int'`
+app: Values["labels.app"] = None
+
+def image_tag(tag: Values["image.tag"] | None) -> Values["image.tag"]:
+    return tag or "latest"
+
+type Tag = Values["image.tag"]
+t: Tag = 1 ### `cannot assign type 'int' to 't' of type 'str'`
+v: Values  # without arguments, the Values type itself
+---
+# option:collections
+x: Values["image.tga"] ### `Values has no path "image.tga"`
+---
+# option:collections
+x: Values[int] ### `in application to Values, got 'int', expected a path string`
+---
+# option:collections
+type Paths[T] = list[T]
+x: Paths[Values["replicas"]] = [1]
+y: Paths["replicas"] ### `in application to Paths, got string literal "replicas", expected a type`
+---
 # app_collection_slice option:collections
 seq: IntSeq
 bag: IntBag

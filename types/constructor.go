@@ -7,6 +7,8 @@ package types
 import (
 	"fmt"
 	"strings"
+
+	"go.starlark.net/syntax"
 )
 
 // A Constructor produces types from zero or more type arguments (terms).
@@ -85,6 +87,26 @@ func (emptyTupleTerm) String() string { return "()" }
 
 // EmptyTupleTerm is the type argument '()', as in tuple[()].
 var EmptyTupleTerm Term = emptyTupleTerm{}
+
+// A StringTerm is a string literal used as a type argument. The
+// built-in constructors reject it, but application-defined
+// constructors may accept it, for example to denote a path within a
+// value, as in Values["image.tag"] or ServiceMonitor["spec.endpoints[]"].
+type StringTerm struct {
+	Value string
+}
+
+func (StringTerm) term()            {}
+func (t StringTerm) String() string { return syntax.Quote(t.Value, false) }
+
+// describeTerm describes a term in an error message about an
+// unexpected type argument.
+func describeTerm(t Term) string {
+	if t, ok := t.(StringTerm); ok {
+		return "string literal " + t.String()
+	}
+	return "'" + t.String() + "'"
+}
 
 // A TypeList is a list of type terms, as in Callable[[int, str], bool].
 type TypeList struct {
@@ -325,7 +347,7 @@ func toTypes(name string, args []Term) ([]Type, error) {
 	for i, arg := range args {
 		t, ok := arg.(Type)
 		if !ok {
-			return nil, fmt.Errorf("in application to %s, got '%s', expected a type", name, arg)
+			return nil, fmt.Errorf("in application to %s, got %s, expected a type", name, describeTerm(arg))
 		}
 		types[i] = t
 	}
@@ -397,7 +419,7 @@ func (tupleConstructor) Apply(args []Term) (Type, error) {
 		}
 		t, ok := arg.(Type)
 		if !ok {
-			return nil, fmt.Errorf("in application to tuple, got '%s', expected a type", arg)
+			return nil, fmt.Errorf("in application to tuple, got %s, expected a type", describeTerm(arg))
 		}
 		types[i] = t
 	}
@@ -414,7 +436,7 @@ func (structConstructor) Apply(args []Term) (Type, error) {
 	case 1, 2:
 		dict, ok := args[0].(*TypeDict)
 		if !ok {
-			return nil, fmt.Errorf("in application to struct, got '%s', expected a dict", args[0])
+			return nil, fmt.Errorf("in application to struct, got %s, expected a dict", describeTerm(args[0]))
 		}
 		fields, err := dict.Types()
 		if err != nil {
@@ -424,7 +446,7 @@ func (structConstructor) Apply(args []Term) (Type, error) {
 			return Struct(fields), nil
 		}
 		if args[1] != Ellipsis {
-			return nil, fmt.Errorf("in application to struct, got '%s' for optional argument #2, expected '...'", args[1])
+			return nil, fmt.Errorf("in application to struct, got %s for optional argument #2, expected '...'", describeTerm(args[1]))
 		}
 		return PartialStruct(fields), nil
 	}
@@ -442,7 +464,7 @@ func (callableConstructor) Apply(args []Term) (Type, error) {
 	}
 	result, ok := args[1].(Type)
 	if !ok {
-		return nil, fmt.Errorf("in application to Callable, got '%s' for argument #2, expected a type", args[1])
+		return nil, fmt.Errorf("in application to Callable, got %s for argument #2, expected a type", describeTerm(args[1]))
 	}
 	switch arg := args[0].(type) {
 	case ellipsisTerm:
@@ -454,7 +476,7 @@ func (callableConstructor) Apply(args []Term) (Type, error) {
 		}
 		return SimpleCallable(params, false, result), nil
 	}
-	return nil, fmt.Errorf("in application to Callable, got '%s' for argument #1, expected a list or '...'", args[0])
+	return nil, fmt.Errorf("in application to Callable, got %s for argument #1, expected a list or '...'", describeTerm(args[0]))
 }
 
 // The built-in type constructors.

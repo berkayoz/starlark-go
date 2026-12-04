@@ -269,6 +269,22 @@ func TestTagTypeExpr(t *testing.T) {
 		{"Callable[[[int]], int]", nil, "in application to Callable, got '[int]', expected a type"},
 		{"Callable[[..., ...], int]", nil, "in application to Callable, got '...', expected a type"},
 
+		// string literal arguments are rejected by built-in constructors
+		{`list["x"]`, nil, `in application to list, got string literal "x", expected a type`},
+		{`dict[str, "x"]`, nil, `in application to dict, got string literal "x", expected a type`},
+		{`Mapping["k", int]`, nil, `in application to Mapping, got string literal "k", expected a type`},
+		{`tuple[int, "x"]`, nil, `in application to tuple, got string literal "x", expected a type`},
+		{`struct["x"]`, nil, `in application to struct, got string literal "x", expected a dict`},
+		{`struct[{}, "x"]`, nil, `in application to struct, got string literal "x" for optional argument #2, expected '...'`},
+		{`Callable["x", int]`, nil, `in application to Callable, got string literal "x" for argument #1, expected a list or '...'`},
+		{`Callable[["x"], int]`, nil, `in application to Callable, got string literal "x", expected a type`},
+		{`Callable[[], "x"]`, nil, `in application to Callable, got string literal "x" for argument #2, expected a type`},
+		{`int["x"]`, nil, `'int' does not accept arguments`},
+		// (the parser permits string literals only as type arguments)
+		{`"x"`, nil, `got string literal, expected a type`},
+		{`int | "x"`, nil, `got string literal, expected a type`},
+		{`list[1]`, nil, `got int literal, expected a type argument`},
+
 		// unknown identifier (reported by the resolver)
 		{"Foo", nil, "undefined: Foo"},
 		{"Foo[int]", nil, "undefined: Foo"},
@@ -934,6 +950,10 @@ func TestTaggerTypeAliasRequiresCorrectNonzeroNumberOfTypeArgs(t *testing.T) {
 
 func TestTaggerTypeAliasRequiresArgsToBeTypes(t *testing.T) {
 	h := newTaggerHarness(t)
+	h.assertTagError(`in application to pair, got string literal "x", expected a type`, `
+		type pair[T] = tuple[T, T]
+		x: pair["x"]
+	`)
 	h.assertTagError("in application to optional_struct, got '{\"a\": int}', expected a type", `
 		type optional_struct[T] = struct[T] | None
 		x: optional_struct[{"a": int}]

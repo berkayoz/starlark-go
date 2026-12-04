@@ -93,6 +93,31 @@ func TestEncodeDecodeConstructor(t *testing.T) {
 	}
 }
 
+// A string literal type argument within a generic alias survives a
+// round trip. (Here it is passed to a built-in constructor, which
+// rejects it when the alias is applied.)
+func TestEncodeDecodeStringTerm(t *testing.T) {
+	h := newHarness(t)
+	f, table := h.prepare(`
+		type Q[T] = Callable[["x"], T]
+	`)
+	ctor := findAliasConstructor(t, f, table, "Q")
+	data, err := types.EncodeConstructor(ctor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := types.DecodeConstructor(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []types.Constructor{ctor, got} {
+		_, err := c.Apply([]types.Term{types.Int})
+		if want := `in application to Callable, got string literal "x", expected a type`; err == nil || err.Error() != want {
+			t.Errorf("Q[int]: got error %v, want %q", err, want)
+		}
+	}
+}
+
 // Application-defined types cannot be encoded.
 func TestEncodeAppType(t *testing.T) {
 	if _, err := types.EncodeType(types.List(appType{})); err == nil {
