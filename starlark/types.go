@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"iter"
 	"log"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -314,6 +315,30 @@ func (c *typeContext) Field(t types.Type, name string) types.Type {
 		return c.bytes[name]
 	}
 	return nil
+}
+
+// FieldNames returns the names of the methods of the built-in type t
+// (see [types.FieldNamesContext]).
+func (c *typeContext) FieldNames(t types.Type) []string {
+	var m map[string]types.Type
+	switch t.(type) {
+	case *types.ListType:
+		m = c.list
+	case *types.DictType:
+		m = c.dict
+	case *types.SetType:
+		m = c.set
+	}
+	switch t {
+	case types.Str:
+		m = c.str
+	case types.Bytes:
+		m = c.bytes
+	}
+	if m == nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(m))
 }
 
 // typeFunctions are the universal functions that are also type constructors.

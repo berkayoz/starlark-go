@@ -1389,7 +1389,7 @@ pod.name = "web"
 pod.name = 1 ### `cannot assign type 'int' to 'pod.name' of type 'str'`
 pod.token = "secret"  # write-only
 t = pod.token ### `'pod' of type 'Pod' does not have field 'token'`
-pod.nmae = "web" ### `'pod' of type 'Pod' does not have field 'nmae'`
+pod.nmae = "web" ### `'pod' of type 'Pod' does not have field 'nmae' \(did you mean 'name'\?\)`
 ---
 # app_set_index_type option:collections
 # Likewise for constant string keys (HasSetIndexType).
@@ -1455,6 +1455,15 @@ x: Values[int] ### `in application to Values, got 'int', expected a path string`
 type Paths[T] = list[T]
 x: Paths[Values["replicas"]] = [1]
 y: Paths["replicas"] ### `in application to Paths, got string literal "replicas", expected a type`
+---
+# field_spelling_suggestions option:collections
+# An unknown field is reported with the nearest known field, if any.
+s: struct[{"name": str, "image": str}]
+pod: Pod
+x = s.nmae ### `'s' of type 'struct\[{"image": str, "name": str}\]' does not have field 'nmae' \(did you mean 'name'\?\)`
+x = s.imgae ### `does not have field 'imgae' \(did you mean 'image'\?\)`
+x = s.version ### `does not have field 'version'$`
+x = pod.replcias ### `'pod' of type 'Pod' does not have field 'replcias' \(did you mean 'replicas'\?\)`
 ---
 # app_collection_slice option:collections
 seq: IntSeq

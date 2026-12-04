@@ -89,6 +89,14 @@ type Context interface {
 	Field(t Type, name string) Type
 }
 
+// A FieldNamesContext is a [Context] that can also list the names of
+// the fields (and methods) of a value of the built-in type t, which is
+// str, bytes, or a list, dict, or set type.
+type FieldNamesContext interface {
+	Context
+	FieldNames(t Type) []string
+}
+
 // builtinField returns the type of the named field of a value of the
 // built-in type t, as reported by ctx (which may be nil).
 func builtinField(t Type, name string, ctx Context) Type {
@@ -126,6 +134,16 @@ type (
 	HasFields interface {
 		Type
 		Field(name string, ctx Context) Type
+	}
+
+	// HasFieldNames is implemented by types having fields (see
+	// [HasFields]) that can list their names. FieldNames returns
+	// the names of the fields; it is used to suggest a field when
+	// an unknown one is accessed. (The result need not be sorted,
+	// and the caller must not modify it.)
+	HasFieldNames interface {
+		Type
+		FieldNames() []string
 	}
 
 	// HasBinary is implemented by types that support binary
@@ -237,6 +255,39 @@ func Field(t Type, name string, ctx Context) Type {
 		return t.Field(name, ctx)
 	}
 	return nil
+}
+
+// FieldNames returns the names of the fields of a value of type t, if
+// they are known, for use in spelling suggestions: those reported by
+// t (see [HasFieldNames]) or by ctx for a built-in type (see
+// [FieldNamesContext]), or else those of the supertypes of t. The
+// result is sorted and has no duplicates.
+func FieldNames(t Type, ctx Context) []string {
+	seen := make(map[Type]bool)
+	var names []string
+	var visit func(t Type)
+	visit = func(t Type) {
+		if seen[t] {
+			return
+		}
+		seen[t] = true
+		if h, ok := t.(HasFieldNames); ok {
+			names = append(names, h.FieldNames()...)
+			return
+		}
+		if c, ok := ctx.(FieldNamesContext); ok {
+			if ns := c.FieldNames(t); ns != nil {
+				names = append(names, ns...)
+				return
+			}
+		}
+		for _, super := range Supertypes(t, ctx) {
+			visit(super)
+		}
+	}
+	visit(t)
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // SetIndexable reports whether an index expression x[i] for x of type

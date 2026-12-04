@@ -4,6 +4,8 @@ package types_test
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -113,6 +115,7 @@ type collType struct {
 func (t *collType) String() string                                  { return t.name }
 func (t *collType) Field(name string, ctx types.Context) types.Type { return t.fields[name] }
 func (t *collType) Supertypes(ctx types.Context) []types.Type       { return t.supers }
+func (t *collType) FieldNames() []string                            { return slices.Collect(maps.Keys(t.fields)) }
 func (t *collType) SetIndexable() bool                              { return t.settable }
 func (t *collType) IndexType(key string, ctx types.Context) (types.Type, bool) {
 	return t.fields[key], t.strict

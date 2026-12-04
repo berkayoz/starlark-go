@@ -103,7 +103,9 @@ code are inferred from their first assignment. The checker reports,
 for example, incompatible assignments, bad call arguments, missing
 required arguments, invalid operators, unknown fields, out-of-range
 constant tuple indices, and functions that may implicitly return
-`None` despite a declared result type.
+`None` despite a declared result type. An unknown field or keyword
+argument is reported with the nearest known name, if any:
+`'c' of type 'Container' does not have field 'nmae' (did you mean 'name'?)`.
 
 A comparison with `None` narrows the type of a variable where its
 outcome is known, so that `None` need not be handled twice:
@@ -228,7 +230,10 @@ implementation (see `starlark/builtin_signatures.go`).
   symbol, being that of a frozen value, is likewise covariant.
 - Application-defined types (which embed `types.Base`) customize their
   behavior by implementing optional interfaces such as
-  `types.HasFields` and `types.HasSupertypes`. Such a type is callable
+  `types.HasFields` and `types.HasSupertypes`. A type implementing
+  `types.HasFieldNames` lists its fields, for the spelling suggestions
+  of unknown fields; a type that does not has the fields of its
+  supertypes (such as a struct type) for this purpose. Such a type is callable
   through its first callable supertype, and is a collection through
   its first `Mapping[K, V]`, `Sequence[T]`, or `Collection[T]`
   supertype (in depth-first order): it may then be indexed, iterated

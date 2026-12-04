@@ -1114,3 +1114,42 @@ def f(x):
 		})
 	}
 }
+
+// TestFieldNames checks the field names used for spelling suggestions.
+func TestFieldNames(t *testing.T) {
+	ctx := fieldNamesContext{}
+	for _, test := range []struct {
+		t    types.Type
+		want string
+	}{
+		{types.Struct(map[string]types.Type{"b": types.Int, "a": types.Str}), "a b"},
+		{types.AnyStruct, ""},
+		// An application-defined type listing its fields (HasFieldNames).
+		{podT, "container name ratio replicas"},
+		// One that does not has the fields of its supertypes.
+		{newFooType(types.Int, false), "f"},
+		// The fields of built-in types are listed by the context.
+		{types.List(types.Int), "append extend"},
+		{types.Str, "upper"},
+		{types.Int, ""},
+	} {
+		if got := strings.Join(types.FieldNames(test.t, ctx), " "); got != test.want {
+			t.Errorf("FieldNames(%s) = %q, want %q", test.t, got, test.want)
+		}
+	}
+}
+
+// fieldNamesContext is a types.FieldNamesContext for a few built-in types.
+type fieldNamesContext struct{}
+
+func (fieldNamesContext) Field(t types.Type, name string) types.Type { return nil }
+func (fieldNamesContext) FieldNames(t types.Type) []string {
+	switch t.(type) {
+	case *types.ListType:
+		return []string{"extend", "append"}
+	}
+	if t == types.Str {
+		return []string{"upper"}
+	}
+	return nil
+}

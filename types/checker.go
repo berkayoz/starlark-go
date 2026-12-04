@@ -377,7 +377,11 @@ func (c *checker) inferDotUnfolded(dot *syntax.DotExpr, objType Type, set bool) 
 			ft = Field(t, name, c.ctx)
 		}
 		if ft == nil {
-			c.errorfUntyped(dot.Dot, "'%s' of type '%s' does not have field '%s'", exprString(dot.X), objType, name)
+			hint := ""
+			if n := spell.Nearest(name, FieldNames(t, c.ctx)); n != "" {
+				hint = fmt.Sprintf(" (did you mean '%s'?)", n)
+			}
+			c.errorfUntyped(dot.Dot, "'%s' of type '%s' does not have field '%s'%s", exprString(dot.X), objType, name, hint)
 			return []Type{Any}
 		}
 		results = append(results, ft)

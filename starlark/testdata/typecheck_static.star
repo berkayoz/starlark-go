@@ -293,3 +293,10 @@ def maybe_len(x: str | None) -> int:
     if not x:
         return len(x) ### `in call to 'len\(\)', parameter 'x' got value of type 'str \| None'`
     return len(x)
+---
+# FieldSpellingSuggestions
+x: list[int] = []
+x.apend(1) ### `'x' of type 'list\[int\]' does not have field 'apend' \(did you mean 'append'\?\)`
+d: dict[str, int] = {}
+d.iterms() ### `does not have field 'iterms' \(did you mean 'items'\?\)`
+"abc".uper() ### `'"abc"' of type 'str' does not have field 'uper' \(did you mean 'upper'\?\)`
