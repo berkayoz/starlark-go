@@ -20,7 +20,13 @@ x : T, y ### "got ',', want newline"
 x : T += 123 ### "type annotations not allowed on augmented assignment statements"
 
 ---
-x : (lambda x: x) ### `got '\(', expected a type`
+x : (lambda x: x) ### `got lambda, expected a type`
+
+---
+x : () ### `got '\)', expected a type`
+
+---
+x : (int | str] ### `got '\]', want '\)'`
 
 ---
 x : tuple[] ### `got '\]', expected a type argument`
@@ -47,7 +53,7 @@ x : TypedDict[{x: y}] ### "got identifier, want string literal"
 x : TypedDict[{'x': foo()}] ### `got '\(', want '}'`
 
 ---
-x : tuple[(int, str)] ### `got identifier, want '\)'`
+x : tuple[(int, str)] ### `got ',', want '\)'`
 
 ---
 x : tuple[int, ...]

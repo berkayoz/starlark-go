@@ -51,7 +51,8 @@ type Term interface {
 // any of the optional interfaces [HasSupertypes], [HasAssignableFrom],
 // [HasFields], [HasBinary], [HasComparable], [HasSetIndex],
 // [HasConstIndex], [HasSetField], [HasSetFieldType], [HasSetIndexType],
-// [HasLvalue], and [HasRvalue] to customize their behavior.
+// [HasSetElemType], [HasLvalue], and [HasRvalue] to customize their
+// behavior.
 //
 // An application-defined type is callable through its first callable
 // supertype (see [AsCallable]), and is a collection through its first
@@ -64,8 +65,9 @@ type Term interface {
 // its supertypes too.) Whether x[k] = v is permitted is determined by
 // the type itself, by [HasSetIndex], and the type of x["k"] for a
 // constant string key may be customized by [HasConstIndex]. The types
-// of the values accepted by x.f = v and x["k"] = v may differ from
-// those of x.f and x["k"] (see [HasSetFieldType] and [HasSetIndexType]).
+// of the values accepted by x.f = v and x[k] = v may differ from
+// those of x.f and x[k] (see [HasSetFieldType], [HasSetIndexType], and
+// [HasSetElemType]).
 type Type interface {
 	Term
 	aType()
@@ -218,12 +220,31 @@ type (
 	//
 	// SetIndexType returns the type of the values that may be
 	// assigned by x[key] = v, for a string literal key, and true; or
-	// false if it is the type of x[key] (see [HasConstIndex]), as it
-	// always is for a non-constant key. Assignment also requires
+	// false if it is the type of x[key] (see [HasConstIndex]). (For
+	// a non-constant key, see [HasSetElemType].) Assignment also requires
 	// that the type be settable (see [HasSetIndex]).
 	HasSetIndexType interface {
 		Type
 		SetIndexType(key string, ctx Context) (Type, bool)
+	}
+
+	// HasSetElemType is implemented by application-defined
+	// collection types whose elements accept, on assignment, values
+	// other than those of the element type (or, for a mapping, the
+	// value type) of the type's collection supertype. For example,
+	// a list of containers whose elements read as Container may
+	// accept a dict, which it converts.
+	//
+	// SetElemType returns the type of the values that may be
+	// assigned by x[k] = v when x[k] has the element type of the
+	// collection supertype: that is, unless k is a constant string
+	// key given a type by [HasSetIndexType] or [HasConstIndex].
+	// It returns nil if the type is the element type itself.
+	// Assignment also requires that the type be settable (see
+	// [HasSetIndex]).
+	HasSetElemType interface {
+		Type
+		SetElemType(ctx Context) Type
 	}
 
 	// HasLvalue is implemented by rvalue types and composite types

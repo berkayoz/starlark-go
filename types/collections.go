@@ -124,8 +124,11 @@ type ListType struct {
 	rvalue bool
 }
 
-// List returns the type list[elem].
-func List(elem Type) *ListType { return mkList(elem, false) }
+// List returns the type list[elem]. The elements of an ordinary list
+// may be aliased, so elem is converted to an lvalue type: an rvalue
+// element type would make list[dict[str, str]] (say) both print alike
+// and differ from the type of the same name.
+func List(elem Type) *ListType { return mkList(Lvalue(elem), false) }
 
 // ListRvalue returns the rvalue type list[elem]. It should be used
 // only for literals and anonymous temporary values, never as (or in)
@@ -221,7 +224,7 @@ type DictType struct {
 }
 
 // Dict returns the type dict[k, v].
-func Dict(k, v Type) *DictType { return mkDict(k, v, false) }
+func Dict(k, v Type) *DictType { return mkDict(Lvalue(k), Lvalue(v), false) }
 
 // DictRvalue returns the rvalue type dict[k, v]; see [ListRvalue].
 func DictRvalue(k, v Type) *DictType { return mkDict(k, v, true) }
@@ -318,7 +321,7 @@ type SetType struct {
 }
 
 // Set returns the type set[elem].
-func Set(elem Type) *SetType { return mkSet(elem, false) }
+func Set(elem Type) *SetType { return mkSet(Lvalue(elem), false) }
 
 // SetRvalue returns the rvalue type set[elem]; see [ListRvalue].
 func SetRvalue(elem Type) *SetType { return mkSet(elem, true) }

@@ -1122,3 +1122,23 @@ func TestTaggerFunctionTypeManyParams(t *testing.T) {
 		}
 	}
 }
+
+// An error in a parameter's annotation is reported once, though the
+// annotation determines both the function's type and the parameter's.
+func TestTaggerReportsParamAnnotationErrorOnce(t *testing.T) {
+	h := newTaggerHarness(t)
+	got := allErrors(h, `
+		def f(a: list[int, str], *args: dict[int], b: set[int, int] = set(), **kwargs: list[int, int]) -> None:
+		    pass
+		g = lambda x: x
+	`)
+	want := []string{
+		"test.star:1:10: list[] accepts exactly 1 argument but got 2",
+		"test.star:1:33: dict[] accepts exactly 2 arguments but got 1",
+		"test.star:1:47: set[] accepts exactly 1 argument but got 2",
+		"test.star:1:80: list[] accepts exactly 1 argument but got 2",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got errors:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

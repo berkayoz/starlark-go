@@ -24,6 +24,11 @@ package types
 // it ends with return, break, continue, or a call to fail).
 // Conditions may combine tests using not, and, and or.
 //
+// An assignment x = v (but not a for loop, or an annotated
+// assignment, which declares the type of x) narrows the type of x
+// to the elements of its union type that may hold the value of v;
+// see narrowByAssignment.
+//
 // Narrowing of a variable is sound because a Starlark variable can
 // be rebound only by its own function (there are no nonlocal
 // declarations, and functions cannot assign globals): a narrowing
@@ -48,6 +53,7 @@ package types
 
 import (
 	"maps"
+	"slices"
 	"strings"
 
 	"go.starlark.net/resolve"
@@ -276,6 +282,76 @@ func (c *checker) forget(pred func(narrowKey) bool) {
 	}
 	c.narrowings = maps.Clone(c.narrowings)
 	maps.DeleteFunc(c.narrowings, func(k narrowKey, _ narrowing) bool { return pred(k) })
+}
+
+// forgetTargets ends the narrowings of the variables bound by the
+// assignment target lhs, and of the field paths rooted at them.
+func (c *checker) forgetTargets(lhs syntax.Expr) {
+	if len(c.narrowings) == 0 {
+		return
+	}
+	assigned := make(map[*resolve.Binding]bool)
+	addBoundVars(assigned, lhs)
+	c.forget(func(k narrowKey) bool { return assigned[k.b] })
+}
+
+// narrowByAssignment narrows the type of variable id, to which a
+// value of type rhs has been assigned, to the elements of its union
+// type that may hold the value: those to which an element of rhs is
+// assignable. For example, after
+//
+//	x: list[int | str] | None = None
+//	x = [1]
+//
+// x has type list[int | str], not list[int] (the type of the value),
+// to which a str may not be appended.
+//
+// There is no narrowing if rhs is or includes Any, or if no element
+// of the union may hold the value (an error has been reported).
+func (c *checker) narrowByAssignment(id *syntax.Ident, rhs Type) {
+	key, ok := narrowableKey(id)
+	if !ok || rhs == Never {
+		return
+	}
+	declared := Unfold(c.unnarrowedTypeOf(id))
+	values := Unfold(rhs)
+	if len(declared) < 2 || slices.Contains(values, Any) {
+		return
+	}
+	var keep []Type
+	for _, t := range declared {
+		if slices.ContainsFunc(values, func(v Type) bool { return AssignableFrom(t, v, c.ctx) }) {
+			keep = append(keep, t)
+		}
+	}
+	if len(keep) == 0 || len(keep) == len(declared) {
+		return
+	}
+	c.addNarrowings(narrowings{key: {Union(keep...), c.epoch}})
+}
+
+// unparenIdent returns the identifier e, if e is one, possibly in
+// parentheses.
+func unparenIdent(e syntax.Expr) (*syntax.Ident, bool) {
+	for {
+		switch x := e.(type) {
+		case *syntax.ParenExpr:
+			e = x.X
+		case *syntax.Ident:
+			return x, true
+		default:
+			return nil, false
+		}
+	}
+}
+
+// unnarrowedTypeOf returns the type of an identifier's symbol,
+// disregarding narrowings.
+func (c *checker) unnarrowedTypeOf(id *syntax.Ident) Type {
+	saved := c.narrowings
+	c.narrowings = nil
+	defer func() { c.narrowings = saved }()
+	return c.typeOf(id)
 }
 
 // forgetAssigned ends the narrowings of the variables that stmt may

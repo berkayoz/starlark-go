@@ -953,15 +953,15 @@ func TestCheckerInferListComprehension(t *testing.T) {
 	h := newHarness(t)
 
 	runInferTests(t, h, []inferTest{
-		{"[x for x in lst]", "lst: list[int]", types.List(types.Int)},
-		{"[x * 3.14 for x in lst]", "lst: list[int]", types.List(types.Float)},
+		{"[x for x in lst]", "lst: list[int]", types.ListRvalue(types.Int)},
+		{"[x * 3.14 for x in lst]", "lst: list[int]", types.ListRvalue(types.Float)},
 		// a is tuple[str], d is int, so a * d is an indeterminate-length str tuple
-		{"[a * d for a in b if c for d in e]", "b: list[tuple[str]]\nc: bool\ne: Sequence[int]", types.List(types.HomogeneousTuple(types.Str))},
+		{"[a * d for a in b if c for d in e]", "b: list[tuple[str]]\nc: bool\ne: Sequence[int]", types.ListRvalue(types.HomogeneousTuple(types.Str))},
 
 		// Any, Never, and union handling
-		{"[x * 2 for x in lst]", "lst: Any", types.List(types.Any)},
-		{"[x * 2 for x in never]", "never: Never", types.List(types.Never)},
-		{"[x * 2 for x in lst]", "lst: list[int] | Collection[float]", types.List(types.Numeric)},
+		{"[x * 2 for x in lst]", "lst: Any", types.ListRvalue(types.Any)},
+		{"[x * 2 for x in never]", "never: Never", types.ListRvalue(types.Never)},
+		{"[x * 2 for x in lst]", "lst: list[int] | Collection[float]", types.ListRvalue(types.Numeric)},
 	})
 }
 
@@ -969,10 +969,10 @@ func TestCheckerInferDictComprehension(t *testing.T) {
 	h := newHarness(t)
 
 	runInferTests(t, h, []inferTest{
-		{"{'%s' % x : x for x in lst}", "lst: list[int]", types.Dict(types.Str, types.Int)},
-		{"{x : x for x in lst}", "lst: Any", types.Dict(types.Any, types.Any)},
-		{"{'foo' : x for x in never}", "never: Never", types.Dict(types.Str, types.Never)},
-		{"{'%s' % x : x * 2 for x in lst}", "lst: list[int] | Collection[float]", types.Dict(types.Str, types.Numeric)},
+		{"{'%s' % x : x for x in lst}", "lst: list[int]", types.DictRvalue(types.Str, types.Int)},
+		{"{x : x for x in lst}", "lst: Any", types.DictRvalue(types.Any, types.Any)},
+		{"{'foo' : x for x in never}", "never: Never", types.DictRvalue(types.Str, types.Never)},
+		{"{'%s' % x : x * 2 for x in lst}", "lst: list[int] | Collection[float]", types.DictRvalue(types.Str, types.Numeric)},
 	})
 }
 

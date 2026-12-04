@@ -417,6 +417,16 @@ func (c *checker) inferIndexUnfolded(index *syntax.IndexExpr, objType, keyType T
 			results = append(results, Any)
 			continue
 		}
+		// elem returns the type of x[k] whose type is the element
+		// type, e, of the collection supertype of t.
+		elem := func(e Type) Type {
+			if h, ok := t.(HasSetElemType); ok && set {
+				if st := h.SetElemType(c.ctx); st != nil {
+					return st
+				}
+			}
+			return e
+		}
 		if h, ok := t.(HasSetIndexType); ok && set {
 			if key, ok := stringValue(index.Y); ok {
 				if st, ok := h.SetIndexType(key, c.ctx); ok {
@@ -461,18 +471,18 @@ func (c *checker) inferIndexUnfolded(index *syntax.IndexExpr, objType, keyType T
 			if res == nil {
 				res = t.Homogeneous().elem
 			}
-			results = append(results, res)
+			results = append(results, elem(res))
 			continue
 		case sequenceLike:
 			c.errorIfKeyNotInt(index, objType, keyType)
-			results = append(results, t.ElemType())
+			results = append(results, elem(t.ElemType()))
 			continue
 		case mappingLike:
 			if !AssignableFrom(t.KeyType(), keyType, c.ctx) {
 				c.errorf(index.Lbrack, "'%s' of type '%s' requires key type '%s', but got '%s'",
 					exprString(index.X), objType, t.KeyType(), keyType)
 			}
-			results = append(results, t.ValueType())
+			results = append(results, elem(t.ValueType()))
 			continue
 		}
 		if t == Str || t == Bytes {
@@ -819,8 +829,8 @@ func (c *checker) inferCall(call *syntax.CallExpr) Type {
 					// e.g. x.append(1) for x: list[Never]
 					hint = " (the elements of an empty list or dict literal have type Never; annotate the variable that holds it)"
 				}
-				c.errorfUntyped(syntax.Start(arg), "in call to '%s()', parameter %s got value of type '%s', want '%s'%s",
-					exprString(call.Fn), desc, argTypes[i], paramType, hint)
+				c.errorfUntyped(syntax.Start(arg), "in call to '%s()', parameter %s got value of type '%s', want '%s'%s%s",
+					exprString(call.Fn), desc, argTypes[i], paramType, sameNameNote(paramType, argTypes[i]), hint)
 				return Any
 			}
 		}
@@ -1007,8 +1017,8 @@ func describePositionals(callable CallableType) string {
 
 func (c *checker) checkAssignable(lhs, rhs Type, call *syntax.CallExpr, node syntax.Node, what string) bool {
 	if lhs != nil && rhs != nil && !AssignableFrom(lhs, rhs, c.ctx) {
-		c.errorfUntyped(syntax.Start(node), "in call to '%s()', %s must be '%s', not '%s'",
-			exprString(call.Fn), what, lhs, rhs)
+		c.errorfUntyped(syntax.Start(node), "in call to '%s()', %s must be '%s', not '%s'%s",
+			exprString(call.Fn), what, lhs, rhs, sameNameNote(lhs, rhs))
 		return false
 	}
 	return true
@@ -1033,10 +1043,11 @@ func (c *checker) inferComprehension(comp *syntax.Comprehension) Type {
 			c.addNarrowings(c.facts(clause.Cond, true))
 		}
 	}
+	// Like a literal, a comprehension creates a new, unaliased value.
 	if entry, ok := comp.Body.(*syntax.DictEntry); ok {
-		return Dict(c.infer(entry.Key), c.infer(entry.Value))
+		return DictRvalue(c.infer(entry.Key), c.infer(entry.Value))
 	}
-	return List(c.infer(comp.Body))
+	return ListRvalue(c.infer(comp.Body))
 }
 
 // checkForClause checks the vars and the iterable of a for loop or
@@ -1063,7 +1074,7 @@ func (c *checker) checkForClause(vars, iterable syntax.Expr, what string) {
 		}
 		varsType = Union(elems...)
 	}
-	c.assign(vars, varsType)
+	c.assign(vars, varsType, false)
 }
 
 // assign checks the assignment of a value of type rhs to the target lhs.
@@ -1071,40 +1082,53 @@ func (c *checker) checkForClause(vars, iterable syntax.Expr, what string) {
 // It records the inferred types of untyped variables, based on their
 // first assignment in typed code.
 //
+// It ends the narrowings of the variables it assigns, and if narrow
+// is set, narrows them by the assigned value (see narrowByAssignment).
+// (A for loop does not narrow its variables, since its body may not
+// be executed.)
+//
 // The LHS is decomposed syntactically, whereas the RHS has already
 // been reduced to a type. This allows (x, y) = [1, 2] to succeed even
 // though a list is not assignable to a tuple type.
-func (c *checker) assign(lhs syntax.Expr, rhs Type) {
+func (c *checker) assign(lhs syntax.Expr, rhs Type, narrow bool) {
 	if c.untypedMode() {
 		c.untypedTarget(lhs)
+		c.forgetTargets(lhs)
 		return
 	}
 	switch l := lhs.(type) {
 	case *syntax.ParenExpr:
-		c.assign(l.X, rhs)
+		c.assign(l.X, rhs, narrow)
 		return
 	case *syntax.TupleExpr:
-		c.assignSequence(lhs, l.List, rhs)
+		c.assignSequence(lhs, l.List, rhs, narrow)
 		return
 	case *syntax.ListExpr:
-		c.assignSequence(lhs, l.List, rhs)
+		c.assignSequence(lhs, l.List, rhs, narrow)
 		return
 	}
 
 	meet, _ := c.inferTarget(lhs, false)
 	for _, t := range meet {
 		if !AssignableFrom(t, rhs, c.ctx) {
-			c.errorf(syntax.Start(lhs), "cannot assign type '%s' to %s", rhs, formatMeet(lhs, meet))
+			c.errorf(syntax.Start(lhs), "cannot assign type '%s' to %s%s", rhs, formatMeet(lhs, meet), sameNameNote(t, rhs))
 			break
 		}
 	}
 
-	if id, ok := lhs.(*syntax.Ident); ok && c.table.BindingType(binding(id)) == nil {
+	id, isVar := lhs.(*syntax.Ident) // (parentheses were removed above)
+	if isVar && c.table.BindingType(binding(id)) == nil {
 		// Infer the type of an untyped variable from its first
 		// assignment (or later, if it is an empty literal).
 		c.inferPartial(id, rhs)
 	} else {
 		c.completeByAssign(lhs, rhs) // e.g. x[k] = v for x = {}
+	}
+	if isVar {
+		c.forgetTargets(id)
+		if narrow {
+			c.narrowByAssignment(id, rhs)
+		}
 	}
 }
 
@@ -1128,6 +1152,17 @@ func (c *checker) untypedTarget(lhs syntax.Expr) {
 	default:
 		c.inferTarget(lhs, false)
 	}
+}
+
+// sameNameNote returns a note for a message reporting that a value of
+// type got is not assignable to type want, if the two types print
+// alike, as distinct application-defined types of the same name do.
+// Without it, the message would appear to contradict itself.
+func sameNameNote(want, got Type) string {
+	if want != got && want.String() == got.String() {
+		return " (distinct types with the same name)"
+	}
+	return ""
 }
 
 func formatMeet(e syntax.Expr, types []Type) string {
@@ -1183,8 +1218,9 @@ func (c *checker) inferTarget(e syntax.Expr, read bool) (meet, current []Type) {
 		c.quietly(func() { meet = c.inferDotUnfolded(e, obj, true) })
 		return meet, current
 	case *syntax.Ident:
-		t := []Type{c.infer(e)}
-		return t, t
+		// A variable may be assigned any value of its declared
+		// type, whatever its current (narrowed) type.
+		return []Type{c.unnarrowedTypeOf(e)}, []Type{c.infer(e)}
 	case *syntax.ParenExpr:
 		return c.inferTarget(e.X, read)
 	}
@@ -1193,10 +1229,10 @@ func (c *checker) inferTarget(e syntax.Expr, read bool) (meet, current []Type) {
 	return []Type{Any}, []Type{Any}
 }
 
-func (c *checker) assignSequence(lhs syntax.Expr, elems []syntax.Expr, rhs Type) {
+func (c *checker) assignSequence(lhs syntax.Expr, elems []syntax.Expr, rhs Type, narrow bool) {
 	if rhs == Any {
 		for _, elem := range elems {
-			c.assign(elem, Any)
+			c.assign(elem, Any, narrow)
 		}
 		return
 	}
@@ -1234,14 +1270,16 @@ func (c *checker) assignSequence(lhs syntax.Expr, elems []syntax.Expr, rhs Type)
 				types = append(types, Any)
 			}
 		}
-		c.assign(elem, Union(types...))
+		c.assign(elem, Union(types...), narrow)
 	}
 }
 
 func (c *checker) stmts(stmts []syntax.Stmt) {
 	saved := c.narrowings // narrowings within the block end with it
 	for _, stmt := range stmts {
-		c.forgetAssigned(stmt)
+		if _, ok := stmt.(*syntax.AssignStmt); !ok {
+			c.forgetAssigned(stmt)
+		}
 		c.stmt(stmt)
 		switch stmt := stmt.(type) {
 		case *syntax.IfStmt:
@@ -1258,7 +1296,11 @@ func (c *checker) stmts(stmts []syntax.Stmt) {
 func (c *checker) stmt(stmt syntax.Stmt) {
 	switch stmt := stmt.(type) {
 	case *syntax.AssignStmt:
+		// (Unlike other statements, an assignment ends the
+		// narrowings of the variables it assigns only after its
+		// operands are evaluated; see stmts.)
 		if !c.checks() {
+			c.forgetAssigned(stmt)
 			return
 		}
 		if stmt.Op != syntax.EQ {
@@ -1275,11 +1317,13 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 			c.completeByAugmentedAssign(stmt)            // e.g. x += [v] for x = []
 			meet, current := c.inferTarget(stmt.LHS, true)
 			rhs := c.infer(stmt.RHS)
+			var results []Type
 			for i, lhsType := range current {
 				// TODO(bazel b/141263526): if list += sequence is
 				// supported, special-case it here (since list + tuple
 				// is an error).
 				res := c.inferBinary(stmt.LHS, lhsType, op, stmt.OpPos, stmt.RHS, rhs, true)
+				results = append(results, res)
 				targets := meet
 				if len(meet) == len(current) {
 					targets = meet[i : i+1]
@@ -1287,13 +1331,19 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 				for _, target := range targets {
 					if !AssignableFrom(target, res, c.ctx) {
 						c.binaryOpError(lhsType, op, stmt.OpPos, rhs, true,
-							fmt.Sprintf("cannot update %s with a result value of type '%s'", formatMeet(stmt.LHS, meet), res))
+							fmt.Sprintf("cannot update %s with a result value of type '%s'%s", formatMeet(stmt.LHS, meet), res, sameNameNote(target, res)))
 						break
 					}
 				}
 			}
+			c.forgetAssigned(stmt)
+			if id, ok := unparenIdent(stmt.LHS); ok {
+				c.narrowByAssignment(id, Union(results...))
+			}
 		} else {
-			c.assign(stmt.LHS, c.infer(stmt.RHS))
+			// An annotated assignment (x: T = v) declares the
+			// type of x, so it does not narrow it.
+			c.assign(stmt.LHS, c.infer(stmt.RHS), stmt.Type == nil)
 		}
 
 	case *syntax.ForStmt:
@@ -1349,8 +1399,8 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 			if stmt.Result != nil {
 				pos = syntax.Start(stmt.Result)
 			}
-			c.errorf(pos, "%s() declares return type '%s' but may return '%s'",
-				f.fn.Name, want, result)
+			c.errorf(pos, "%s() declares return type '%s' but may return '%s'%s",
+				f.fn.Name, want, result, sameNameNote(want, result))
 		}
 		f.returns[stmt] = true
 
@@ -1377,8 +1427,8 @@ func (c *checker) def(def *syntax.DefStmt) {
 			case *syntax.BinaryExpr:
 				t := c.infer(param.Y)
 				if want := callable.ParamType(j); !AssignableFrom(want, t, c.ctx) {
-					c.errorf(syntax.Start(param.Y), "%s(): parameter '%s' has default value of type '%s', declares '%s'",
-						def.Name.Name, param.X.(*syntax.Ident).Name, t, want)
+					c.errorf(syntax.Start(param.Y), "%s(): parameter '%s' has default value of type '%s', declares '%s'%s",
+						def.Name.Name, param.X.(*syntax.Ident).Name, t, want, sameNameNote(want, t))
 				}
 				j++
 			}

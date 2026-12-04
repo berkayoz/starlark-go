@@ -45,10 +45,20 @@ type Pair[K, V] = tuple[K, V]               # generic type alias
 y = cast(list[int], x)   # static assertion; dynamically, just x
 ```
 
-- A type expression is a name, a union `A | B`, or an application
-  `C[args...]`, whose arguments may be types, lists of types
+- A type expression is a name, a union `A | B`, an application
+  `C[args...]`, or a parenthesized type expression `(A | B)`. The
+  arguments of an application may be types, lists of types
   (`Callable[[int], str]`), dicts of types (`struct[{"x": int}]`),
   `()` (`tuple[()]`), string literals, or `...` (`tuple[int, ...]`).
+  Within parentheses, a long union may span several lines:
+
+  ```python
+  type Value = (
+      int
+      | str
+      | list[str]
+  )
+  ```
 - A string literal argument is passed to the constructor as a
   `types.StringTerm`. The built-in constructors reject it (`list["x"]`
   is an error: "got string literal "x", expected a type"), but an
@@ -83,9 +93,13 @@ See `syntax/grammar.txt` for the grammar.
 A bare constructor name means its most permissive application: `list`
 means `list[Any]`, `tuple` means `tuple[Any, ...]`.
 
-Literals and other new, unaliased values have *rvalue* types that are
-covariant, so `x: list[int | str] = [1, 2]` is allowed although
-`list[int]` is not assignable to `list[int | str]`.
+Literals, comprehensions, and other new, unaliased values have
+*rvalue* types that are covariant, so `x: list[int | str] = [1, 2]`
+and `ys: list[dict[str, str]] = [{"n": x} for x in xs]` are allowed
+although `list[int]` is not assignable to `list[int | str]`. (The
+elements of an ordinary list, dict, or set may be aliased, so their
+types are never rvalue types: `list[dict[str, str]]` means the same
+type wherever it appears.)
 
 Frozen lists, dicts, and sets also have rvalue types (see
 `starlark.StarlarkType` below): since a frozen value cannot be
@@ -128,8 +142,28 @@ of `and` and `or`, after an `if` clause of a comprehension (in its
 later clauses and its body, as in `[len(x) for x in xs if x]`), and
 after an `if` statement one of whose branches ends with `return`,
 `break`, `continue`, or a call to `fail`. A narrowing ends at the
-first statement that may assign the variable, and does not extend
-into nested functions or lambdas.
+first statement that may assign the variable (once the statement's
+right operand has been evaluated, so `x = x + 1` reads the narrowed
+`x`), and does not extend into nested functions or lambdas.
+
+An assignment `x = v` or `x += v` narrows a variable of union type to
+the elements of the union that may hold the value, until the end of
+the block:
+
+```python
+def f(items: list[str]) -> int:
+    n: int | None = None
+    n = len(items)
+    return n + 1        # n: int
+```
+
+The narrowed type is an element of the declared type, not the type of
+the value: after `x = [1]`, a variable `x: list[int | str] | None`
+has type `list[int | str]`, to which a `str` may be appended. A
+narrowed variable may still be assigned any value of its declared
+type. A `for` loop does not narrow its variables (its body may not be
+executed), nor does an annotated assignment `x: T = v`, which declares
+the type of `x`, nor the assignment of a value of type `Any`.
 
 Field paths rooted at a variable, such as `v.a` or `v.a.b`, are
 narrowed in the same way:
@@ -281,9 +315,13 @@ implementation (see `starlark/builtin_signatures.go`).
   of the values accepted by a field or constant key on assignment
   (for example, a field that reads as `Container` may accept a dict,
   which the application converts, or `None`, which unsets the
-  field), and the read type is used otherwise. An augmented
-  assignment `x.f += v` reads `x.f` with its read type, and assigns
-  the result with the assignment type.
+  field), and the read type is used otherwise. Likewise, a collection
+  type implementing `types.HasSetElemType` gives the type of the
+  values accepted by `x[k] = v` for any other key, such as an
+  integer index or a non-constant string (for example, the elements
+  of a list of containers may accept dicts: `containers[i] = {...}`).
+  An augmented assignment `x.f += v` reads `x.f` with its read type,
+  and assigns the result with the assignment type.
 - Values implementing `starlark.TypedStruct`, such as the structs and
   modules of package `starlarkstruct`, have the total struct type of
   their fields (`struct[{"a": int}]` for `struct(a = 1)`). The type is
@@ -306,8 +344,9 @@ implementation (see `starlark/builtin_signatures.go`).
 - All options are off by default.
 - `CheckUntypedCalls` (checking the calls of untyped code) is a Go
   extension.
-- Comparisons with `None` and truth tests narrow the types of
-  variables and of field paths rooted at variables (see above), and
+- Comparisons with `None`, truth tests, and assignments narrow the
+  types of variables (and the former two, of field paths rooted at
+  variables; see above), and
   the type of `x or y` excludes `None` from the type of `x`. Bazel
   does not narrow types, and gives `x or y` the type of `x | y`.
 - Go executes `load` statements at run time, after compilation, so the
@@ -341,8 +380,9 @@ implementation (see `starlark/builtin_signatures.go`).
 - String literal type arguments are passed to type constructors
   (`types.StringTerm`), so that application-defined constructors may
   accept them; this is a Go extension.
-- Application-defined types may accept, on assignment to a field or
-  constant key, other values than those read from it
-  (`types.HasSetFieldType`, `types.HasSetIndexType`).
+- Application-defined types may accept, on assignment to a field,
+  key, or element, other values than those read from it
+  (`types.HasSetFieldType`, `types.HasSetIndexType`,
+  `types.HasSetElemType`).
 - Compiled programs containing application-defined types cannot be
   serialized by `Program.Write`.

@@ -741,6 +741,27 @@ def h() -> dict[str, int|float]:
 def i() -> dict[str|int, int|float]:
     return {"pi": 3.14}
 ---
+# Comprehensions, like literals, are new values with covariant types.
+def j(xs: list[str]) -> list[dict[str, str]]:
+    return [{"n": x} for x in xs]
+
+def k(xs: list[str]) -> dict[str, list[int|str]]:
+    return {x: [x] for x in xs}
+
+def l(xs: list[int]) -> list[int|float]:
+    return [x for x in xs]
+
+ys: list[list[int|None]] = [[x] for x in [1, 2]]
+---
+def f(xs: list[str]) -> list[dict[str, int]]:
+    return [{"n": x} for x in xs] ### `:12: f\(\) declares return type 'list\[dict\[str, int\]\]' but may return 'list\[dict\[str, str\]\]'`
+---
+# Distinct types that print alike are told apart.
+# option:foo
+def f(x: OtherFoo[int]) -> Foo[int]:
+    return x ### `:12: f\(\) declares return type 'Foo\[int\]' but may return 'Foo\[int\]' \(distinct types with the same name\)$`
+y: Foo[int] = f(1) ### `:17: in call to 'f\(\)', parameter 'x' got value of type 'int', want 'Foo\[int\]'$`
+---
 def f() -> int:
     if 2 + 2 == 4: ### `:5: f\(\) declares return type 'int' but may return 'None' implicitly`
         return 42
@@ -1448,6 +1469,25 @@ pod["name"] = 1 ### `cannot assign type 'int' to 'pod\["name"\]' of type 'str'`
 pod["nmae"] = "x" ### `'pod' of type 'Pod' has no key "nmae"`
 pod[key] = None  # a non-constant key has the Mapping value type, Any
 ---
+# app_set_elem_type option:collections
+# Likewise for the elements of a collection (HasSetElemType), whatever
+# the key, unless it is a constant key with its own type.
+cs: Containers
+cm: ContainerMap
+i: int
+key: str
+c: struct[{"image": str}] = cs[0]
+cs[0] = {"image": "nginx"}
+cs[i] = c
+cs[i] = 1 ### `cannot assign type 'int' to 'cs\[i\]' of type 'dict\[str, Any\] \| struct\[{"image": str}\]'`
+cs["a"] = c ### `'cs' of type 'Containers' must be indexed by an integer, but got 'str'`
+d: dict[str, str] = cs[0] ### `cannot assign type 'struct\[{"image": str}\]' to 'd'`
+cm[key] = {"image": "nginx"}
+cm["sidecar"] = {"image": "envoy"}
+cm["main"] = "web"
+cm["main"] = {"image": "nginx"} ### `cannot assign type 'dict\[str, str\]' to 'cm\["main"\]' of type 'str'`
+cm[i] = c ### `'cm' of type 'ContainerMap' requires key type 'str', but got 'int'`
+---
 # app_set_type_augmented option:collections
 # An augmented assignment reads the target with its type, and assigns
 # the result with the type of the values the target accepts.
@@ -1650,3 +1690,82 @@ def untyped(a):
         return b ### `typed\(\) declares return type 'str' but may return 'int'`
 
     return typed
+---
+# Parentheses in types permit a long union to span several lines.
+type Value = (
+    int
+    | str
+    | list[(int | str)]
+)
+x: Value = 1
+y: (Value | None) = None
+z: Value = 1.5 ### `cannot assign type 'float' to 'z' of type 'list\[int \| str\] \| int \| str'`
+---
+# narrowing by assignment: x = v narrows x to the elements of its
+# union type that may hold v.
+def f() -> int:
+    x: int | None = None
+    x = 1
+    x = x + 1  # the right operand is evaluated before the narrowing ends
+    x += 1
+    return x
+---
+def f(y: int | str) -> int:
+    x: int | str | None = None
+    x = y
+    return x ### `:12: f\(\) declares return type 'int' but may return 'int \| str'`
+---
+# A narrowed variable may be assigned any value of its declared type.
+def none() -> None:
+    pass
+def f() -> int:
+    x: int | None = None
+    x = 1
+    x = none()
+    return x ### `:12: f\(\) declares return type 'int' but may return 'None'`
+---
+# Sequence assignments narrow each variable.
+def f() -> str:
+    x: int | None = None
+    y: str | None = None
+    x, (y,) = 1, ["a"]
+    return y * x
+---
+# The narrowing holds until the end of the block.
+def f(c: bool) -> int:
+    x: int | None = None
+    if c:
+        x = 1
+        return x
+    return x ### `:12: f\(\) declares return type 'int' but may return 'int \| None'`
+---
+# A for loop does not narrow (its body may not be executed),
+for_x: int | None = None
+def f(xs: list[int]) -> int:
+    x: int | None = None
+    for x in xs:
+        pass
+    return x ### `:12: f\(\) declares return type 'int' but may return 'int \| None'`
+---
+# ... nor does an annotated assignment, which declares the type,
+def f() -> int:
+    x: int | str = 1
+    return x ### `:12: f\(\) declares return type 'int' but may return 'int \| str'`
+---
+# ... nor an assignment of a value of type Any,
+def f(y: Any) -> int:
+    x: int | str = 1
+    x = y
+    return x ### `:12: f\(\) declares return type 'int' but may return 'int \| str'`
+---
+# ... and the narrowing does not extend into nested functions.
+def f() -> None:
+    x: int | None = None
+    x = 1
+    def g() -> int:
+        return x ### `:16: g\(\) declares return type 'int' but may return 'int \| None'`
+---
+# Narrowing applies at toplevel too.
+x: int | None = None
+x = 1
+y: int = x

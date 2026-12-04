@@ -199,7 +199,6 @@ func (tg *tagger) resolveConstructor(id *syntax.Ident) Constructor {
 func (tg *tagger) term(e syntax.Expr, typeParams map[*resolve.Binding]int) Term {
 	switch e := e.(type) {
 	case *syntax.ParenExpr:
-		// (Permitted by TolerateInvalidTypes, which the checker forbids.)
 		return tg.term(e.X, typeParams)
 
 	case *syntax.BinaryExpr:
@@ -323,7 +322,16 @@ func (tg *tagger) typ(e syntax.Expr) Type {
 }
 
 // funcType computes the type of a def statement with annotations.
-func (tg *tagger) funcType(def *syntax.DefStmt, fn *resolve.Function) *GeneralCallable {
+// It also returns the types denoted by the parameter annotations,
+// parallel to def.Params (nil for an unannotated parameter), so that
+// each annotation is evaluated, and its errors reported, only once.
+func (tg *tagger) funcType(def *syntax.DefStmt, fn *resolve.Function) (*GeneralCallable, []Type) {
+	annots := make([]Type, len(def.Params))
+	for i := range def.Params {
+		if annot := def.ParamType(i); annot != nil {
+			annots[i] = tg.typ(annot)
+		}
+	}
 	var (
 		names      []string
 		types      []Type
@@ -335,7 +343,7 @@ func (tg *tagger) funcType(def *syntax.DefStmt, fn *resolve.Function) *GeneralCa
 		numPosOrKw int
 	)
 	for i, param := range def.Params {
-		annot := def.ParamType(i)
+		annot := annots[i]
 		switch param := param.(type) {
 		case *syntax.UnaryExpr:
 			if param.Op == syntax.STAR {
@@ -343,13 +351,13 @@ func (tg *tagger) funcType(def *syntax.DefStmt, fn *resolve.Function) *GeneralCa
 				if param.X != nil {
 					varargs = Any
 					if annot != nil {
-						varargs = tg.typ(annot)
+						varargs = annot
 					}
 				}
 			} else {
 				kwargs = Any
 				if annot != nil {
-					kwargs = tg.typ(annot)
+					kwargs = annot
 				}
 			}
 			continue
@@ -365,14 +373,14 @@ func (tg *tagger) funcType(def *syntax.DefStmt, fn *resolve.Function) *GeneralCa
 		}
 		t := Any
 		if annot != nil {
-			t = tg.typ(annot)
+			t = annot
 		}
 		types = append(types, t)
 	}
 	if def.ResultType != nil {
 		result = tg.typ(def.ResultType)
 	}
-	return NewCallable(names, types, 0, numPosOrKw, mandatory, varargs, kwargs, result)
+	return NewCallable(names, types, 0, numPosOrKw, mandatory, varargs, kwargs, result), annots
 }
 
 // setIdentType records the declared type of the binding of id,
@@ -455,8 +463,10 @@ func (tg *tagger) stmt(stmt syntax.Stmt) {
 	case *syntax.DefStmt:
 		fn := stmt.Function.(*resolve.Function)
 		tg.funcs = append(tg.funcs, fn)
+		var annots []Type
 		if stmt.HasTypeAnnotations() {
-			t := tg.funcType(stmt, fn)
+			var t *GeneralCallable
+			t, annots = tg.funcType(stmt, fn)
 			if !tg.errorIfTypeAlreadySet(stmt.Def, stmt.Name, true) {
 				tg.table.setDeclaredType(binding(stmt.Name), t)
 			}
@@ -467,7 +477,7 @@ func (tg *tagger) stmt(stmt syntax.Stmt) {
 				tg.table.setUnannotatedFunc(binding(stmt.Name), fn)
 			}
 		}
-		tg.params(stmt.Params, stmt.ParamTypes)
+		tg.params(stmt.Params, annots)
 		tg.stmts(stmt.Body)
 		tg.funcs = tg.funcs[:len(tg.funcs)-1]
 
@@ -545,8 +555,9 @@ func (tg *tagger) lhs(e syntax.Expr) {
 }
 
 // params records the types of the parameters of a def or lambda.
-// types is nil or parallel to params.
-func (tg *tagger) params(params []syntax.Expr, types []syntax.Expr) {
+// annots, the types denoted by their annotations (see funcType), is
+// nil or parallel to params.
+func (tg *tagger) params(params []syntax.Expr, annots []Type) {
 	for i, param := range params {
 		var id *syntax.Ident
 		switch param := param.(type) {
@@ -563,9 +574,9 @@ func (tg *tagger) params(params []syntax.Expr, types []syntax.Expr) {
 		}
 		// Unannotated parameters default to Any.
 		t := Any
-		if types != nil && types[i] != nil {
+		if annots != nil && annots[i] != nil {
 			tg.setUsesTypeSyntax()
-			t = tg.typ(types[i])
+			t = annots[i]
 			if unary, ok := param.(*syntax.UnaryExpr); ok {
 				if unary.Op == syntax.STAR {
 					t = HomogeneousTuple(t)

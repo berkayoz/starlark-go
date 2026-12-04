@@ -18,10 +18,13 @@ func joinLines(lines ...string) string { return strings.Join(lines, "\n") }
 // fooType is an application-defined type, Foo[T] or MutableFoo[T],
 // having a single field 'f' of type T, which is settable if mutable.
 // Instances are interned so that they can be compared with ==.
+// OtherFoo[T] is a distinct type that also prints as Foo[T], as a
+// type of the same name from another module would.
 type fooType struct {
 	types.Base
 	field   types.Type
 	mutable bool
+	other   bool
 	supers  []types.Type
 }
 
@@ -33,18 +36,24 @@ var (
 type fooKey struct {
 	field   types.Type
 	mutable bool
+	other   bool
 }
 
 func newFooType(field types.Type, mutable bool) types.Type {
+	return newFooTypeOf(field, mutable, false)
+}
+
+func newFooTypeOf(field types.Type, mutable, other bool) types.Type {
 	fooMu.Lock()
 	defer fooMu.Unlock()
-	k := fooKey{field, mutable}
+	k := fooKey{field, mutable, other}
 	if f, ok := fooTypes[k]; ok {
 		return f
 	}
 	f := &fooType{
 		field:   field,
 		mutable: mutable,
+		other:   other,
 		supers:  []types.Type{types.Struct(map[string]types.Type{"f": field})},
 	}
 	fooTypes[k] = f
@@ -74,6 +83,7 @@ func useFooModule(h *harness) {
 		"struct":     types.StructConstructor,
 		"Foo":        types.WrapFunc1("Foo", func(t types.Type) types.Type { return newFooType(t, false) }),
 		"MutableFoo": types.WrapFunc1("MutableFoo", func(t types.Type) types.Type { return newFooType(t, true) }),
+		"OtherFoo":   types.WrapFunc1("OtherFoo", func(t types.Type) types.Type { return newFooTypeOf(t, false, true) }),
 	}
 }
 
@@ -200,6 +210,40 @@ var (
 	}
 )
 
+// elemSetType is a collection type whose elements accept on
+// assignment more values than they yield when read (see
+// types.HasSetElemType).
+type elemSetType struct {
+	collType
+	setElem types.Type
+}
+
+func (t *elemSetType) SetElemType(ctx types.Context) types.Type { return t.setElem }
+
+var (
+	// Containers is a list of Containers, whose elements also
+	// accept a dict (converted on assignment).
+	containersT = &elemSetType{
+		collType: collType{
+			name:     "Containers",
+			settable: true,
+			supers:   []types.Type{types.Sequence(containerT)},
+		},
+		setElem: types.Union(containerT, types.Dict(types.Str, types.Any)),
+	}
+	// ContainerMap maps names to Containers; its values also accept
+	// a dict, and its constant key "main" (a field) is a str.
+	containerMapT = &elemSetType{
+		collType: collType{
+			name:     "ContainerMap",
+			fields:   map[string]types.Type{"main": types.Str},
+			settable: true,
+			supers:   []types.Type{types.Mapping(types.Str, containerT)},
+		},
+		setElem: types.Union(containerT, types.Dict(types.Str, types.Any)),
+	}
+)
+
 // valuesConstructor is the constructor of Values: applied to a
 // string literal, a path within a Values mapping, it yields the type
 // of the value at that path, as in Values["image.tag"].
@@ -232,13 +276,16 @@ func (valuesConstructor) Apply(args []types.Term) (types.Type, error) {
 
 // useCollectionsModule predeclares the application-defined
 // collection types Obj, Values, Derived, IntSeq, IntBag, Pair, Point,
-// and Pod. Values also accepts a path argument (see valuesConstructor).
+// Pod, Containers, and ContainerMap. Values also accepts a path argument (see valuesConstructor).
 func useCollectionsModule(h *harness) {
 	h.module.predeclared = map[string]types.Constructor{"struct": types.StructConstructor}
 	for _, t := range []*collType{objT, valuesT, derivedT, intSeqT, intBagT, pairT, pointT} {
 		h.module.predeclared[t.name] = types.WrapType(t.name, t)
 	}
 	h.module.predeclared[podT.name] = types.WrapType(podT.name, podT)
+	for _, t := range []*elemSetType{containersT, containerMapT} {
+		h.module.predeclared[t.name] = types.WrapType(t.name, t)
+	}
 	h.module.predeclared["Values"] = valuesConstructor{}
 }
 

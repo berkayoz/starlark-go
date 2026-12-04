@@ -390,3 +390,28 @@ def f() -> dict[str, list[Never]]:
     d = {"a": []}
     d["a"].append(1) ### `in call to 'd\["a"\].append\(\)', parameter 'item' got value of type 'int', want 'Never' \(the elements of an empty list or dict literal have type Never; annotate the variable that holds it\)`
     return d
+---
+# AssignmentNarrowing: an assignment narrows a variable of union type
+def f(n: int) -> int:
+    x: int | None = None
+    x = n
+    return x + 1
+
+def g() -> int:
+    x: int | None = 1
+    x = None
+    return x ### `g\(\) declares return type 'int' but may return 'None'`
+---
+# AssignmentNarrowing: to an element of the declared type, not the value's type
+def f() -> list[int | str]:
+    x: list[int | str] | None = None
+    x = [1]
+    x.append("a")
+    return x
+---
+# ComprehensionTypes: comprehensions, like literals, have covariant types
+def proxy_env(names: list[str]) -> list[dict[str, str]]:
+    return [{"name": n, "value": ""} for n in names]
+
+def by_name(names: list[str]) -> dict[str, list[str | None]]:
+    return {n: [n] for n in names}

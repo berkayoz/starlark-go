@@ -293,20 +293,21 @@ func (p *parser) parseTypeExprWithFallback() Expr {
 }
 
 // type_expr = type_atom {'|' type_atom} .
-// type_atom = IDENT [type_args] .
+// type_atom = IDENT [type_args] | '(' type_expr ')' .
+//
+// Parentheses permit a long union to span several lines.
 func (p *parser) parseTypeExpr() Expr {
 	p.enter()
 	defer p.leave()
 
-	if p.tok != IDENT {
-		p.in.errorf(p.tokval.pos, "got %#v, expected a type", p.tok)
-	}
-	x := p.parseTypeAtom()
+	return p.parseTypeUnion(p.parseTypeAtom())
+}
+
+// parseTypeUnion parses the rest of a type expression whose first
+// atom is x.
+func (p *parser) parseTypeUnion(x Expr) Expr {
 	for p.tok == PIPE {
 		pos := p.nextToken()
-		if p.tok != IDENT {
-			p.in.errorf(p.tokval.pos, "got %#v, expected a type", p.tok)
-		}
 		y := p.parseTypeAtom()
 		x = &BinaryExpr{X: x, OpPos: pos, Op: PIPE, Y: y}
 	}
@@ -314,6 +315,13 @@ func (p *parser) parseTypeExpr() Expr {
 }
 
 func (p *parser) parseTypeAtom() Expr {
+	switch p.tok {
+	case LPAREN:
+		return p.parseParenTypeExpr(p.nextToken())
+	case IDENT:
+	default:
+		p.in.errorf(p.tokval.pos, "got %#v, expected a type", p.tok)
+	}
 	id := p.parseIdent()
 	if p.tok != LBRACK {
 		return id
@@ -327,6 +335,14 @@ func (p *parser) parseTypeAtom() Expr {
 	}
 	rbrack := p.consume(RBRACK)
 	return &TypeApplyExpr{Fn: id, Lbrack: lbrack, Args: args, Rbrack: rbrack}
+}
+
+// parseParenTypeExpr parses the rest of '(' type_expr ')', whose
+// opening parenthesis is at lparen.
+func (p *parser) parseParenTypeExpr(lparen Position) Expr {
+	x := p.parseTypeExpr()
+	rparen := p.consume(RPAREN)
+	return &ParenExpr{Lparen: lparen, X: x, Rparen: rparen}
 }
 
 // type_arg = type_expr | type_list | type_dict | '(' ')' | STRING | '...' .
@@ -369,10 +385,13 @@ func (p *parser) parseTypeArg() Expr {
 		rbrace := p.consume(RBRACE)
 		return &DictExpr{Lbrace: lbrace, List: entries, Rbrace: rbrace}
 
-	case LPAREN: // the empty tuple ()
+	case LPAREN: // the empty tuple (), or a parenthesized type_expr
 		lparen := p.nextToken()
-		rparen := p.consume(RPAREN)
-		return &TupleExpr{Lparen: lparen, Rparen: rparen}
+		if p.tok == RPAREN {
+			rparen := p.nextToken()
+			return &TupleExpr{Lparen: lparen, Rparen: rparen}
+		}
+		return p.parseTypeUnion(p.parseParenTypeExpr(lparen))
 
 	case STRING:
 		return p.parsePrimary()
