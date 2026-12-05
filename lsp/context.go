@@ -39,7 +39,7 @@ import (
 // A loadCtx is a context in which files are loaded: a package of a
 // project (one of proj.Packages).
 type loadCtx struct {
-	proj *project.File
+	proj *project.Project
 	pkg  *project.Package
 }
 
@@ -64,7 +64,7 @@ type ctxLoader struct {
 // directory containing it, or whose predeclared environment is beside
 // it.
 func (s *snapshot) topCtx(name string) loadCtx {
-	proj, _ := s.Project(name)
+	proj := s.Project(name)
 	if p := proj.RootPackage(name); p != nil {
 		return loadCtx{proj, p}
 	}
@@ -222,7 +222,7 @@ func (s *snapshot) LoadFrom(from, name string) (*iface.Module, error) {
 
 // outsideRoots reports whether a file is outside every package root
 // of a project; the interface file of a schema-backed module is.
-func outsideRoots(proj *project.File, name string) bool {
+func outsideRoots(proj *project.Project, name string) bool {
 	if _, ok := proj.SchemaModule(name); ok {
 		return true
 	}

@@ -66,11 +66,11 @@ func TestScale(t *testing.T) {
 	const n = 1000
 	main := "load(\"//api.stari\", \"R500\")\nr = R500(name = \"name001\")\nx = r.child\nr.child = {\"name\": \"name002\", \"items\": []}\n"
 	writeFiles(t, dir, []archiveFile{
-		{"starlark-project.json", `{"version": 1, "packages": [{"root": "."}]}`},
+		{"starlark-host.json", `{"version": 1, "packages": [{"root": "."}]}`},
 		{"api.stari", genRecords(n)},
 		{"main.star", main},
 	})
-	c := newClient(t, dir, clientOptions{})
+	c := newClient(t, dir, clientOptions{host: fileHost})
 	name := filepath.Join(dir, "main.star")
 	start := time.Now()
 	c.open(name, main)

@@ -368,3 +368,27 @@ func (h *hostRunner) runCount() int {
 	defer h.mu.Unlock()
 	return h.runs
 }
+
+func uniq(xs []string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, x := range xs {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// idle reports whether no query is running or scheduled (for tests).
+func (h *hostRunner) idle() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, st := range h.states {
+		if st.running || len(st.triggers) > 0 {
+			return false
+		}
+	}
+	return true
+}

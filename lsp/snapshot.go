@@ -14,14 +14,13 @@ package lsp
 //
 // A snapshot holds the contents of the files open in the editor
 // (overlays), and memoizes, lazily, what it reads from disk, the
-// project files it finds, and the modules it loads. The expensive
+// projects it finds, and the modules it loads. The expensive
 // work, parsing and checking, is cached by content in the session's
 // iface.Cache, shared by all snapshots: a module is checked again
 // only when its contents, or those of one of its dependencies through
 // load statements, change.
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -66,9 +65,6 @@ type lspSession struct {
 	// dirReads counts the directories read (for tests).
 	dirReads atomic.Int64
 
-	// forced, if non-nil, is the project of every file.
-	forced *project.File
-
 	// schemas parses schema sources and memoizes schema-backed
 	// modules (see context.go).
 	schemas *jsonschema.Cache
@@ -76,12 +72,6 @@ type lspSession struct {
 	// their (virtual) interface files, for links.
 	virtual sync.Map // file name => *jsonschema.Module
 
-	// projects caches parsed project files by content hash.
-	projMu   sync.Mutex
-	projects map[[32]byte]*projectResult
-	// known holds the names of the project files found so far (see
-	// snapshot.labelProject).
-	known map[string]bool
 }
 
 // newSession returns a new session with an empty snapshot.
@@ -92,8 +82,6 @@ func newSession() *lspSession {
 		printers: make(map[*iface.Module]*types.Printer),
 		latest:   make(map[string]*iface.Module),
 		lastGood: make(map[string][]byte),
-		projects: make(map[[32]byte]*projectResult),
-		known:    make(map[string]bool),
 		schemas:  jsonschema.NewCache(),
 	}
 	s.cur = &snapshot{
@@ -333,11 +321,6 @@ func statFile(name string) fileStamp {
 	return fileStamp{exists: true, size: fi.Size(), mod: fi.ModTime()}
 }
 
-type projectResult struct {
-	file *project.File
-	err  error
-}
-
 // A snapshot is an immutable view of the state of the session.
 type snapshot struct {
 	session  *lspSession
@@ -361,20 +344,19 @@ type snapshot struct {
 // immutable.
 type hostAnswer struct {
 	dir    string
-	answer *host.Answer  // nil if no query has succeeded
-	proj   *project.File // the package model of answer, or nil
-	data   []byte        // the answer, as JSON, to detect changes
+	answer *host.Answer     // nil if no query has succeeded
+	proj   *project.Project // the package model of answer, or nil
+	data   []byte           // the answer, as JSON, to detect changes
 }
 
 // memo memoizes the work of a snapshot.
 type memo struct {
 	mu       sync.Mutex
-	loaders  map[string]*ctxLoader     // by context (see context.go)
-	repairs  map[string]*loadOnce      // modules of repaired files (see repair.go)
-	projects map[string]*projectLookup // by directory
-	markers  map[string]string         // directory => directory of its marker, or ""
-	defaults map[string]*project.File  // default projects, by directory
-	schemas  map[string]*schemaOnce    // schema-backed modules, by file name
+	loaders  map[string]*ctxLoader       // by context (see context.go)
+	repairs  map[string]*loadOnce        // modules of repaired files (see repair.go)
+	markers  map[string]string           // directory => directory of its marker, or ""
+	defaults map[string]*project.Project // default projects, by directory
+	schemas  map[string]*schemaOnce      // schema-backed modules, by file name
 	// loadedBy maps a file name, without its extension, to the
 	// context of the first file that loaded it (see context.go).
 	loadedBy map[string]loadCtx
@@ -386,20 +368,12 @@ type loadOnce struct {
 	err  error
 }
 
-type projectLookup struct {
-	once sync.Once
-	path string // project file name, or ""
-	file *project.File
-	err  error
-}
-
 func newMemo() *memo {
 	return &memo{
 		loaders:  make(map[string]*ctxLoader),
 		repairs:  make(map[string]*loadOnce),
-		projects: make(map[string]*projectLookup),
 		markers:  make(map[string]string),
-		defaults: make(map[string]*project.File),
+		defaults: make(map[string]*project.Project),
 		schemas:  make(map[string]*schemaOnce),
 		loadedBy: make(map[string]loadCtx),
 	}
@@ -509,35 +483,28 @@ func (s *snapshot) exists(name string) bool {
 // Project returns the project of the named file:
 //
 //   - the host's answer for the nearest marker above it (see
-//     package lsp/host), if there is one;
-//   - else the project file found by walking up from its directory;
+//     package lsp/host), if there is one (or, if the host has not
+//     answered, the default project of its directory);
 //   - else, for a file outside every package root but in a directory
-//     of a package of a known project (such as host interface files
-//     in a cache directory), that project (see [snapshot.labelProject]);
+//     of a package of a host's answer (such as host interface files
+//     in a cache directory), that answer (see [snapshot.labelProject]);
 //   - else the default project of its directory.
-//
-// If the project file is invalid, it returns the default project and
-// the error.
-func (s *snapshot) Project(name string) (*project.File, error) {
+func (s *snapshot) Project(name string) *project.Project {
 	if h := s.hostOf(name); h != nil {
 		if h.proj != nil {
-			return h.proj, nil
+			return h.proj
 		}
-		// The host has not answered: the defaults.
-		return s.defaultProject(filepath.Dir(name)), nil
+		return s.defaultProject(filepath.Dir(name))
 	}
-	f, err := s.projectOfDir(filepath.Dir(name))
-	if f.Path == "" && err == nil {
-		if p := s.labelProject(name); p != nil {
-			return p, nil
-		}
+	if p := s.labelProject(name); p != nil {
+		return p
 	}
-	return f, err
+	return s.defaultProject(filepath.Dir(name))
 }
 
 // defaultProject returns the default project of a directory, the same
 // one throughout the snapshot.
-func (s *snapshot) defaultProject(dir string) *project.File {
+func (s *snapshot) defaultProject(dir string) *project.Project {
 	s.memo.mu.Lock()
 	defer s.memo.mu.Unlock()
 	f := s.memo.defaults[dir]
@@ -616,17 +583,15 @@ func (s *snapshot) answers() []*hostAnswer {
 	return out
 }
 
-// labelProject returns the project of a file that has no marker or
-// project file above it, but that lies in a directory of a package of
-// a project the session knows: a package root, a label directory, or
-// the directory of a predeclared environment (see
-// [project.File.PackageOf]). This is how files outside every package
-// root (dependency directories, host interface directories) belong to
-// the package that loaded them. It prefers the project of a file that
-// loaded it, then the host answers in order of their directories,
-// then the known project files in order of their names. It returns
-// nil if no project applies.
-func (s *snapshot) labelProject(name string) *project.File {
+// labelProject returns the project of a file that has no marker
+// above it, but that lies in a directory of a package of a host's
+// answer: a package root, a label directory, or the directory of a
+// predeclared environment (see [project.Project.PackageOf]). This is
+// how files outside every package root (dependency directories, host
+// interface directories) belong to the package that loaded them. It
+// prefers the project of a file that loaded it, then the answers in
+// order of their directories. It returns nil if no project applies.
+func (s *snapshot) labelProject(name string) *project.Project {
 	s.memo.mu.Lock()
 	hint, ok := s.memo.loadedBy[trimStarlarkExt(name)]
 	s.memo.mu.Unlock()
@@ -638,31 +603,13 @@ func (s *snapshot) labelProject(name string) *project.File {
 			return h.proj
 		}
 	}
-	try := func(path string) *project.File {
-		f, err := s.projectOfDir(filepath.Dir(path))
-		if err == nil && f.Path == path && ownsFile(f, name) {
-			return f
-		}
-		return nil
-	}
-	for _, folder := range s.folders {
-		s.projectOfDir(folder) // (notes the folder's project, if any)
-	}
-	s.session.projMu.Lock()
-	known := slices.Sorted(maps.Keys(s.session.known))
-	s.session.projMu.Unlock()
-	for _, path := range known {
-		if f := try(path); f != nil {
-			return f
-		}
-	}
 	return nil
 }
 
 // ownsFile reports whether a file is in a package root or label
 // directory of the project, or in the directory of one of its
 // predeclared environments.
-func ownsFile(f *project.File, name string) bool {
+func ownsFile(f *project.Project, name string) bool {
 	if f.PackageOf(name) != nil {
 		return true
 	}
@@ -671,7 +618,7 @@ func ownsFile(f *project.File, name string) bool {
 
 // envPackage returns the first package of the project with a
 // predeclared environment in the directory of the named file, or nil.
-func envPackage(f *project.File, name string) *project.Package {
+func envPackage(f *project.Project, name string) *project.Package {
 	for _, p := range f.Packages {
 		for _, e := range p.Predeclared {
 			if within(name, filepath.Dir(e.Interface)) {
@@ -692,62 +639,9 @@ func trimStarlarkExt(name string) string {
 	return name
 }
 
-func (s *snapshot) projectOfDir(dir string) (*project.File, error) {
-	s.memo.mu.Lock()
-	l := s.memo.projects[dir]
-	if l == nil {
-		l = new(projectLookup)
-		s.memo.projects[dir] = l
-	}
-	s.memo.mu.Unlock()
-	l.once.Do(func() {
-		if f := s.session.forced; f != nil {
-			l.file, l.path = f, f.Path
-			return
-		}
-		for d := dir; ; {
-			p := filepath.Join(d, project.FileName)
-			if data, err := s.ReadFile(p); err == nil {
-				l.path = p
-				l.file, l.err = s.session.parseProject(p, data)
-				if l.err == nil {
-					s.session.projMu.Lock()
-					s.session.known[p] = true
-					s.session.projMu.Unlock()
-				}
-				break
-			}
-			parent := filepath.Dir(d)
-			if parent == d {
-				break
-			}
-			d = parent
-		}
-		if l.file == nil {
-			l.file = s.defaultProject(dir)
-		}
-	})
-	return l.file, l.err
-}
-
-func (s *lspSession) parseProject(name string, data []byte) (*project.File, error) {
-	key := sha256.Sum256(append([]byte(name+"\x00"), data...))
-	s.projMu.Lock()
-	r := s.projects[key]
-	s.projMu.Unlock()
-	if r == nil {
-		f, err := project.Parse(name, data)
-		r = &projectResult{f, err}
-		s.projMu.Lock()
-		s.projects[key] = r
-		s.projMu.Unlock()
-	}
-	return r.file, r.err
-}
-
 // Package returns the project and the package of the named file
 // (never nil).
-func (s *snapshot) Package(name string) (*project.File, *project.Package) {
+func (s *snapshot) Package(name string) (*project.Project, *project.Package) {
 	cl := s.loaderFor(s.topCtx(name))
 	pkg, _ := cl.packageOf(name)
 	return cl.ctx.proj, pkg

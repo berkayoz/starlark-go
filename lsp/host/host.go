@@ -287,7 +287,7 @@ func (a *Answer) Check(dir string) error {
 
 // Project returns the package model of an answer for the directory
 // dir.
-func (a *Answer) Project(dir string) (*project.File, error) {
+func (a *Answer) Project(dir string) (*project.Project, error) {
 	return project.New(dir, clonePackages(a.Packages), a.Watch)
 }
 

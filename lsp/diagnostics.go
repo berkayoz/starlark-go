@@ -8,13 +8,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
-	"go.starlark.net/lsp/project"
 	"go.starlark.net/lsp/protocol"
 	"go.starlark.net/syntax"
 	"go.starlark.net/types/iface"
@@ -26,7 +24,7 @@ func isStarlark(name string) bool {
 }
 
 // diagnose computes and publishes the diagnostics of the open files,
-// and the rebuild errors of the files that are not open.
+// and the host query errors of the files that are not open.
 //
 // Diagnostics are pushed (textDocument/publishDiagnostics), as by most
 // language servers; the server does not offer pull diagnostics.
@@ -49,21 +47,21 @@ func (s *server) diagnose() {
 		diags := s.fileDiagnostics(snap, name, caps.utf8)
 		s.publish(name, snap.overlay(name).Version, diags)
 	}
-	// Files with rebuild errors that are not open (an open file's
+	// Files with query errors that are not open (an open file's
 	// diagnostics include them).
-	errs := s.triggerErrors()
+	errs := s.hosts.diagnostics()
 	for name, diags := range errs {
 		if snap.overlay(name) == nil {
-			s.publish(name, 0, s.rebuildDiagnostics(snap, name, diags, caps.utf8))
+			s.publish(name, 0, hostDiagnostics(diags))
 		}
 	}
 	// Clear those published before whose errors are gone.
 	s.mu.Lock()
-	shown := s.rebuildShown
-	s.rebuildShown = make(map[string]bool)
+	shown := s.errorsShown
+	s.errorsShown = make(map[string]bool)
 	for name := range errs {
 		if snap.overlay(name) == nil {
-			s.rebuildShown[name] = true
+			s.errorsShown[name] = true
 		}
 	}
 	s.mu.Unlock()
@@ -97,9 +95,9 @@ func (s *server) publish(name string, version int32, diags []protocol.Diagnostic
 }
 
 // clearDiagnostics clears the diagnostics of a closed file, unless it
-// has rebuild errors.
+// has host query errors.
 func (s *server) clearDiagnostics(name string) {
-	if _, ok := s.triggerErrors()[name]; ok {
+	if _, ok := s.hosts.diagnostics()[name]; ok {
 		return
 	}
 	s.publish(name, 0, nil)
@@ -135,14 +133,6 @@ func (s *server) fileDiagnostics(snap *snapshot, name string, utf8 bool) []proto
 	}
 	m := newMapper(content, utf8)
 	var diags []protocol.Diagnostic
-	if _, err := snap.Project(name); err != nil {
-		diags = append(diags, protocol.Diagnostic{
-			Range:    protocol.Range{},
-			Severity: protocol.DiagnosticSeverityError,
-			Source:   "starlark",
-			Message:  fmt.Sprintf("invalid project file: %v", err),
-		})
-	}
 	mod, err := snap.Load(name)
 	if err != nil {
 		return diags
@@ -162,21 +152,13 @@ func (s *server) fileDiagnostics(snap *snapshot, name string, utf8 bool) []proto
 		}
 		diags = append(diags, d)
 	}
-	diags = append(diags, s.rebuildDiagnostics(snap, name, s.triggerErrors()[name], utf8)...)
+	diags = append(diags, hostDiagnostics(s.hosts.diagnostics()[name])...)
 	return diags
 }
 
-// triggerErrors returns the errors of the rebuild commands and host
-// queries, by the file that triggered them.
-func (s *server) triggerErrors() map[string][]string {
-	errs := s.rebuild.diagnostics()
-	for name, msgs := range s.hosts.diagnostics() {
-		errs[name] = append(errs[name], msgs...)
-	}
-	return errs
-}
-
-func (s *server) rebuildDiagnostics(snap *snapshot, name string, msgs []string, utf8 bool) []protocol.Diagnostic {
+// hostDiagnostics returns the diagnostics of host query errors, at
+// the top of the file.
+func hostDiagnostics(msgs []string) []protocol.Diagnostic {
 	var diags []protocol.Diagnostic
 	for _, msg := range msgs {
 		diags = append(diags, protocol.Diagnostic{
@@ -297,17 +279,4 @@ func (m *mapper) rangeOfLoc(l location) protocol.Range {
 		end = start
 	}
 	return m.rangeOf(start, end)
-}
-
-// findProjectFiles returns the project files in a directory tree,
-// skipping hidden directories and node_modules.
-func findProjectFiles(snap *snapshot, dir string) []string {
-	files, _ := snap.listTree(dir, func(d string) bool { return filepath.Base(d) == "node_modules" })
-	var names []string
-	for _, name := range files {
-		if filepath.Base(name) == project.FileName {
-			names = append(names, name)
-		}
-	}
-	return names
 }

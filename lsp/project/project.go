@@ -2,16 +2,16 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package project reads starlark-project.json, the project file of
-// the Starlark language server, which says how the load labels of a
-// set of Starlark files resolve, which interface files declare their
-// predeclared names, and which dialect they use. See doc/lsp.md for
-// its documentation, and starlark-project.schema.json in this
-// directory for its JSON Schema.
+// Package project is the package model of the Starlark language
+// server: the packages of a project (label namespaces, each with a
+// root directory), how their load labels resolve, which interface
+// files declare their predeclared names, and which dialect they use.
+// See doc/lsp.md for its documentation.
 //
-// A program that embeds Starlark writes a project file for its users'
-// files (or lets them write one); the server and its check command
-// read it. The same types can be used to write one from Go.
+// A host reports the packages of its users' projects at run time,
+// through the host query (package go.starlark.net/lsp/host), whose
+// answer contains them in JSON; a file outside any host's project has
+// the defaults of [Default].
 package project // import "go.starlark.net/lsp/project"
 
 import (
@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
-	"os"
 	"path"
 	"path/filepath"
 	"sort"
@@ -29,38 +28,25 @@ import (
 	"go.starlark.net/syntax"
 )
 
-// FileName is the name of a project file.
-const FileName = "starlark-project.json"
-
-// Version is the current version of the project file format.
-const Version = 1
-
-// A File is a project file.
-type File struct {
-	// Version is the format version; it must be 1.
-	Version int `json:"version"`
+// A Project is the package model of a host's project, or the default
+// project of a directory.
+type Project struct {
 	// Packages are the packages of the project: separate label
 	// namespaces, each with a root directory.
-	Packages []*Package `json:"packages"`
-	// Rebuild optionally names a command that rewrites the project
-	// file or interface files when certain files change.
-	Rebuild *Rebuild `json:"rebuild,omitempty"`
+	Packages []*Package
 
 	// Watch are glob patterns of the files whose changes call for
 	// asking the host again (see package go.starlark.net/lsp/host):
 	// relative to Dir (they may begin with "../" segments), or
 	// absolute.
-	Watch []string `json:"-"`
+	Watch []string
 
-	// Path is the absolute name of the project file, or, for the
-	// default project of a file outside any project, "".
-	Path string `json:"-"`
-	// Host reports whether the project is a host's answer (see
-	// package go.starlark.net/lsp/host).
-	Host bool `json:"-"`
-	// Dir is the directory of the project file (or the default
-	// project's root). Relative paths in the file are relative to it.
-	Dir string `json:"-"`
+	// Dir is the project directory: the directory of the host's
+	// marker, or the default project's root. Relative paths are
+	// relative to it.
+	Dir string
+	// Host reports whether the project is a host's answer.
+	Host bool
 }
 
 // A Package is a label namespace: the Starlark files under its root.
@@ -207,11 +193,11 @@ func SchemaFile(dir, module string) string {
 // SchemaDir returns the directory of the (virtual) interface files of
 // the schema-backed modules of the project: a directory ".starlark-schema"
 // in the project directory.
-func (f *File) SchemaDir() string { return filepath.Join(f.Dir, ".starlark-schema") }
+func (f *Project) SchemaDir() string { return filepath.Join(f.Dir, ".starlark-schema") }
 
 // SchemaModule returns the schema-backed module whose interface file
 // is the named file, if any.
-func (f *File) SchemaModule(name string) (string, bool) {
+func (f *Project) SchemaModule(name string) (string, bool) {
 	if filepath.Dir(name) != f.SchemaDir() || !strings.HasSuffix(name, ".stari") {
 		return "", false
 	}
@@ -254,21 +240,6 @@ type Dialect struct {
 	CheckUntypedCalls    *bool `json:"checkUntypedCalls,omitempty"`
 }
 
-// Rebuild describes the command that regenerates the project's
-// derived files (its project file and interface files) when a watched
-// file changes.
-type Rebuild struct {
-	// Command is the program and its arguments.
-	Command []string `json:"command"`
-	// Cwd is the command's working directory; by default, the
-	// directory of the project file.
-	Cwd string `json:"cwd,omitempty"`
-	// Watch are glob patterns of the files whose changes trigger the
-	// command: relative to the directory of the project file (they
-	// may begin with "../" segments), or absolute.
-	Watch []string `json:"watch,omitempty"`
-}
-
 // Options returns the file options of the dialect.
 func (d *Dialect) Options() *syntax.FileOptions {
 	get := func(p *bool, def bool) bool {
@@ -294,62 +265,12 @@ func (d *Dialect) Options() *syntax.FileOptions {
 	}
 }
 
-// Find returns the name of the project file that applies to the
-// named file or directory: the nearest starlark-project.json in its
-// directory or an ancestor. It returns "" if there is none.
-func Find(name string) string {
-	dir := name
-	if fi, err := os.Stat(name); err != nil || !fi.IsDir() {
-		dir = filepath.Dir(name)
-	}
-	for {
-		p := filepath.Join(dir, FileName)
-		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
-			return p
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return ""
-		}
-		dir = parent
-	}
-}
-
-// Load reads and parses the named project file.
-func Load(name string) (*File, error) {
-	data, err := os.ReadFile(name)
-	if err != nil {
-		return nil, err
-	}
-	return Parse(name, data)
-}
-
-// Parse parses the contents of the named project file. It makes the
-// paths of the file absolute, and checks them.
-func Parse(name string, data []byte) (*File, error) {
-	abs, err := filepath.Abs(name)
-	if err != nil {
-		return nil, err
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	f := new(File)
-	if err := dec.Decode(f); err != nil {
-		return nil, fmt.Errorf("%s: %v", name, err)
-	}
-	f.Path, f.Dir = abs, filepath.Dir(abs)
-	if err := f.init(); err != nil {
-		return nil, fmt.Errorf("%s: %v", name, err)
-	}
-	return f, nil
-}
-
 // Default returns the default project of a file that is not in any
 // project, whose root is the directory dir: "//" maps to dir, only
 // the universal names are predeclared, and the dialect has its
 // defaults (see [Dialect]).
-func Default(dir string) *File {
-	f := &File{Version: Version, Dir: dir, Packages: []*Package{{Name: "//", Root: dir}}}
+func Default(dir string) *Project {
+	f := &Project{Dir: dir, Packages: []*Package{{Name: "//", Root: dir}}}
 	if err := f.init(); err != nil {
 		panic(err) // can't happen
 	}
@@ -358,19 +279,16 @@ func Default(dir string) *File {
 
 // New returns the project of a set of packages, whose relative
 // paths are relative to the directory dir, with the watch globs (see
-// [File.Watch]). It makes the paths absolute, and checks them.
-func New(dir string, packages []*Package, watch []string) (*File, error) {
-	f := &File{Version: Version, Dir: dir, Packages: packages, Watch: watch, Host: true}
+// [Project.Watch]). It makes the paths absolute, and checks them.
+func New(dir string, packages []*Package, watch []string) (*Project, error) {
+	f := &Project{Dir: dir, Packages: packages, Watch: watch, Host: true}
 	if err := f.init(); err != nil {
 		return nil, err
 	}
 	return f, nil
 }
 
-func (f *File) init() error {
-	if f.Version != Version {
-		return fmt.Errorf("unsupported version %d (want %d)", f.Version, Version)
-	}
+func (f *Project) init() error {
 	abs := func(p string) string {
 		if p == "" {
 			return ""
@@ -439,20 +357,6 @@ func (f *File) init() error {
 			return fmt.Errorf("watch: invalid glob %q", g)
 		}
 	}
-	if r := f.Rebuild; r != nil {
-		if len(r.Command) == 0 {
-			return fmt.Errorf("rebuild: missing command")
-		}
-		if r.Cwd == "" {
-			r.Cwd = f.Dir
-		}
-		r.Cwd = abs(r.Cwd)
-		for _, g := range r.Watch {
-			if !validWatchGlob(g) {
-				return fmt.Errorf("rebuild: invalid glob %q", g)
-			}
-		}
-	}
 	return nil
 }
 
@@ -496,7 +400,7 @@ func within(name, dir string) bool {
 // relative to their own root.
 //
 // It returns nil if no package applies.
-func (f *File) PackageOf(name string) *Package {
+func (f *Project) PackageOf(name string) *Package {
 	if p := f.RootPackage(name); p != nil {
 		return p
 	}
@@ -508,7 +412,7 @@ func (f *File) PackageOf(name string) *Package {
 
 // RootPackage returns the package with the innermost root that
 // contains the named file, or nil.
-func (f *File) RootPackage(name string) *Package {
+func (f *Project) RootPackage(name string) *Package {
 	var best *Package
 	for _, p := range f.Packages {
 		if within(name, p.Root) && (best == nil || len(p.Root) > len(best.Root)) {
@@ -520,7 +424,7 @@ func (f *File) RootPackage(name string) *Package {
 
 // LabelPackage returns the package that maps a label to the innermost
 // directory that contains the named file, or nil.
-func (f *File) LabelPackage(name string) *Package {
+func (f *Project) LabelPackage(name string) *Package {
 	var best *Package
 	var bestDir string
 	for _, p := range f.Packages {
@@ -853,15 +757,12 @@ func validWatchGlob(g string) bool {
 }
 
 // MatchWatch reports whether the named file (absolute) matches one of
-// the rebuild command's watch patterns. A relative pattern is matched
+// the project's watch globs. A relative pattern is matched
 // against the file's name relative to the project directory, which
 // begins with as many "../" segments as the pattern does; an absolute
 // pattern, against its absolute name.
-func (f *File) MatchWatch(name string) bool {
-	globs := f.watchGlobs()
-	if len(globs) == 0 {
-		return false
-	}
+func (f *Project) MatchWatch(name string) bool {
+	globs := f.Watch
 	rel, err := filepath.Rel(f.Dir, name)
 	if err != nil || filepath.IsAbs(rel) {
 		rel = ""
@@ -886,16 +787,7 @@ func (f *File) MatchWatch(name string) bool {
 	return false
 }
 
-// watchGlobs returns the watch globs of the project.
-func (f *File) watchGlobs() []string {
-	globs := append([]string(nil), f.Watch...)
-	if f.Rebuild != nil {
-		globs = append(globs, f.Rebuild.Watch...)
-	}
-	return globs
-}
-
-// A WatchPattern is a watch glob of the rebuild command, split into an
+// A WatchPattern is a watch glob of the project, split into an
 // absolute base directory and a glob relative to it, for clients that
 // watch files by relative patterns (such as LSP's RelativePattern).
 type WatchPattern struct {
@@ -903,15 +795,15 @@ type WatchPattern struct {
 	Pattern string // a slash-separated glob, relative to Base
 }
 
-// WatchPatterns returns the rebuild command's watch globs, each split
+// WatchPatterns returns the project's watch globs, each split
 // into its leading directory segments without glob characters, made
 // absolute (resolving "../" segments against the project directory),
 // and the rest of the glob. So "../dep/schema/**" becomes the base
 // directory dep/schema, beside the project directory, and the glob
 // "**".
-func (f *File) WatchPatterns() []WatchPattern {
+func (f *Project) WatchPatterns() []WatchPattern {
 	var out []WatchPattern
-	for _, g := range f.watchGlobs() {
+	for _, g := range f.Watch {
 		g = filepath.ToSlash(g)
 		segs := strings.Split(g, "/")
 		i := 0
@@ -936,14 +828,14 @@ func (f *File) WatchPatterns() []WatchPattern {
 // Files returns the files of the project's packages (see
 // [Package.Contains]), each in its innermost package, sorted.
 // Directories whose names begin with "." are skipped.
-func (f *File) Files() ([]string, error) {
+func (f *Project) Files() ([]string, error) {
 	return f.ListFiles(WalkFiles)
 }
 
-// ListFiles is like [File.Files], but lists the files under each
+// ListFiles is like [Project.Files], but lists the files under each
 // package root using the list function, which returns the names of
 // the regular files in a directory tree (such as [WalkFiles]).
-func (f *File) ListFiles(list func(root string) ([]string, error)) ([]string, error) {
+func (f *Project) ListFiles(list func(root string) ([]string, error)) ([]string, error) {
 	seen := make(map[string]bool)
 	var files []string
 	for _, p := range f.Packages {

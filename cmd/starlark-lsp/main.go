@@ -7,19 +7,17 @@
 // Usage:
 //
 //	starlark-lsp [serve] [-log file]
-//	starlark-lsp check [-project file] [path ...]
+//	starlark-lsp check [path ...]
 //
 // With no subcommand, or with serve, it serves the Language Server
 // Protocol over its standard input and output.
 //
 // The check subcommand reports the parse, resolve, load, and type
 // errors of the named files and directories (by default, the current
-// directory), using the project file (starlark-project.json) found
-// by walking up from each, as the server does. It exits with status 1
-// if there are errors. It is meant for continuous integration.
+// directory), as the server does. It exits with status 1 if there are
+// errors. It is meant for continuous integration.
 //
-// See doc/lsp.md for the documentation of the server and its project
-// file.
+// See doc/lsp.md for the documentation of the server.
 package main // import "go.starlark.net/cmd/starlark-lsp"
 
 import (
@@ -45,11 +43,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "check":
 		fs := flag.NewFlagSet("check", flag.ContinueOnError)
 		fs.SetOutput(stderr)
-		projectFile := fs.String("project", "", "use this project `file` for all files")
 		if err := fs.Parse(args); err != nil {
 			return 2
 		}
-		errs, err := lsp.Check(fs.Args(), &lsp.CheckOptions{Project: *projectFile})
+		errs, err := lsp.Check(fs.Args(), &lsp.CheckOptions{})
 		if err != nil {
 			fmt.Fprintf(stderr, "starlark-lsp check: %v\n", err)
 			return 2

@@ -5,7 +5,7 @@ loads, and docstrings. Its predeclared environment (env/app.stari)
 declares a context record, documented built-ins, and literal-typed
 parameters. The project has two packages, "//" (app) and "@dep" (dep).
 
--- starlark-project.json --
+-- starlark-host.json --
 {
   "version": 1,
   "packages": [

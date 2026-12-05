@@ -10,16 +10,11 @@ import (
 	"path/filepath"
 	"sort"
 
-	"go.starlark.net/lsp/project"
 	"go.starlark.net/types/iface"
 )
 
 // CheckOptions configures [Check].
-type CheckOptions struct {
-	// Project, if set, is the project file to use for all files,
-	// instead of the one found by walking up from each file.
-	Project string
-}
+type CheckOptions struct{}
 
 // Check reports the parse, resolve, load, and type errors of the
 // named files and directories, as the language server would: a
@@ -29,13 +24,6 @@ type CheckOptions struct {
 // something could not be read.
 func Check(paths []string, opts *CheckOptions) ([]iface.Error, error) {
 	sess := newSession()
-	if opts != nil && opts.Project != "" {
-		p, err := project.Load(opts.Project)
-		if err != nil {
-			return nil, err
-		}
-		sess.forced = p
-	}
 	snap := sess.snapshot()
 	if len(paths) == 0 {
 		paths = []string{"."}
@@ -61,10 +49,7 @@ func Check(paths []string, opts *CheckOptions) ([]iface.Error, error) {
 			add(abs)
 			continue
 		}
-		proj, err := snap.projectOfDir(abs)
-		if err != nil {
-			return nil, err
-		}
+		proj := snap.Project(filepath.Join(abs, "_"))
 		all, err := proj.Files()
 		if err != nil {
 			return nil, err
@@ -77,9 +62,6 @@ func Check(paths []string, opts *CheckOptions) ([]iface.Error, error) {
 	}
 	var errs []iface.Error
 	for _, name := range files {
-		if _, err := snap.Project(name); err != nil {
-			return nil, err
-		}
 		m, err := snap.Load(name)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %v", name, err)
