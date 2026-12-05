@@ -266,6 +266,37 @@ func TestDirectoryIndex(t *testing.T) {
 	}
 }
 
+// TestForgetRemovedFiles checks that the session does not retain the
+// modules of files that no longer exist.
+func TestForgetRemovedFiles(t *testing.T) {
+	dir := tempDir(t)
+	writeFiles(t, dir, []archiveFile{{"a.star", "x = 1\n"}})
+	c := newClient(t, dir, clientOptions{})
+	a, b := filepath.Join(dir, "a.star"), filepath.Join(dir, "b.star")
+	c.open(a, "x = undefined\n")
+	c.open(b, "y = undefined\n") // never saved
+	c.waitDiagnostics(a, 1)
+	c.waitDiagnostics(b, 1)
+	latest := func(name string) bool {
+		s := c.server.session
+		s.latestMu.Lock()
+		defer s.latestMu.Unlock()
+		return s.latest[name] != nil
+	}
+	if !latest(a) || !latest(b) {
+		t.Fatalf("open files not loaded")
+	}
+	c.conn.Notify(protocol.MethodTextDocumentDidClose, map[string]any{"textDocument": map[string]any{"uri": pathToURI(b)}})
+	c.conn.Notify(protocol.MethodTextDocumentDidClose, map[string]any{"textDocument": map[string]any{"uri": pathToURI(a)}})
+	if err := os.Remove(a); err != nil {
+		t.Fatal(err)
+	}
+	c.conn.Notify(protocol.MethodWorkspaceDidChangeWatchedFiles, map[string]any{
+		"changes": []any{map[string]any{"uri": pathToURI(a), "type": protocol.FileChangeTypeDeleted}},
+	})
+	c.waitFor("removed files forgotten", func() bool { return !latest(a) && !latest(b) })
+}
+
 func TestMultipleFolders(t *testing.T) {
 	one, two, three := tempDir(t), tempDir(t), tempDir(t)
 	writeFiles(t, one, []archiveFile{{"starlark-project.json", `{"version": 1, "packages": [{"root": "."}]}`}, {"one.star", "def alpha(): pass\n"}})
@@ -355,6 +386,12 @@ func TestCancellation(t *testing.T) {
 }
 
 func TestRebuild(t *testing.T) {
+	for _, pull := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pull=%v", pull), func(t *testing.T) { testRebuild(t, pull) })
+	}
+}
+
+func testRebuild(t *testing.T, pull bool) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Skip(err)
@@ -372,7 +409,7 @@ func TestRebuild(t *testing.T) {
 		{"app/main.star", "x = 1\n"},
 	})
 	t.Setenv("STARLARK_LSP_REBUILD", env)
-	c := newClient(t, dir, clientOptions{progress: true})
+	c := newClient(t, dir, clientOptions{progress: true, pull: pull})
 	main := filepath.Join(dir, "app", "main.star")
 	c.open(main, "_fn\n")
 	labels := func() map[string]bool {
@@ -452,6 +489,10 @@ func TestRebuild(t *testing.T) {
 	if !strings.Contains(progress, "begin:Rebuilding") {
 		t.Errorf("no rebuild progress: %s", progress)
 	}
+	// A successful run clears the error.
+	touch("# old_fn\n# new_fn\n")
+	waitRuns(3)
+	c.waitDiagnostics(schema, 0)
 }
 
 func TestCheck(t *testing.T) {

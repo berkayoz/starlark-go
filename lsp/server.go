@@ -53,10 +53,14 @@ type server struct {
 	diagTimer   *time.Timer
 	published   map[string]string // file name => hash of the diagnostics last published
 	progressSeq int
-	watchID     string          // ID of the registration of watched files
-	watchKey    string          // the watchers registered
-	watching    bool            // the client accepted the watchers
-	loaded      map[string]bool // project files whose files were loaded
+	watchID     string // ID of the registration of watched files
+	watchKey    string // the watchers registered
+	watching    bool   // the client accepted the watchers
+
+	// rebuildShown holds the files whose rebuild errors were
+	// published while not open (see publishRebuildErrors).
+	rebuildShown map[string]bool
+	loaded       map[string]bool // project files whose files were loaded
 
 	rebuild *rebuilder
 }
@@ -426,6 +430,9 @@ func (s *server) notify(ctx context.Context, method string, raw json.RawMessage)
 			return nil
 		}
 		s.session.Update(change{Overlays: map[string]*overlay{name: nil}})
+		if !statFile(name).exists {
+			s.session.forget(name) // never saved
+		}
 		s.clearDiagnostics(name)
 		s.changed()
 	case protocol.MethodTextDocumentDidSave:
@@ -652,6 +659,11 @@ func (s *server) filesChanged(changes []protocol.FileEvent) {
 	}
 	old := s.session.snapshot()
 	snap := s.session.Update(change{Disk: names, Dirs: dirs})
+	for _, name := range names {
+		if snap.overlay(name) == nil && !statFile(name).exists {
+			s.session.forget(name)
+		}
+	}
 	if projectChanged {
 		s.mu.Lock()
 		for _, name := range names {

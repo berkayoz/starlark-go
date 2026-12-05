@@ -51,14 +51,38 @@ func (s *server) diagnose() {
 			diags := s.fileDiagnostics(snap, name, caps.utf8)
 			s.publish(name, snap.overlay(name).Version, diags)
 		}
-		// Files with rebuild errors that are not open.
-		for name, diags := range s.rebuild.diagnostics() {
-			if snap.overlay(name) == nil {
-				s.publish(name, 0, s.rebuildDiagnostics(snap, name, diags, caps.utf8))
-			}
+	}
+	s.publishRebuildErrors(snap, caps)
+	s.session.retain(snap)
+}
+
+// publishRebuildErrors publishes the rebuild errors of the files that
+// are not open, which the client neither pulls diagnostics for nor
+// receives them for as open files, even in pull mode, and clears
+// those it published before that are gone or whose files are now
+// open (whose diagnostics then include them).
+func (s *server) publishRebuildErrors(snap *snapshot, caps clientCaps) {
+	errs := s.rebuild.diagnostics()
+	s.mu.Lock()
+	shown := s.rebuildShown
+	s.rebuildShown = make(map[string]bool)
+	s.mu.Unlock()
+	for name, diags := range errs {
+		if snap.overlay(name) == nil {
+			s.publish(name, 0, s.rebuildDiagnostics(snap, name, diags, caps.utf8))
+			s.mu.Lock()
+			s.rebuildShown[name] = true
+			s.mu.Unlock()
 		}
 	}
-	s.session.retain(snap)
+	for name := range shown {
+		if _, ok := errs[name]; ok && snap.overlay(name) == nil {
+			continue
+		}
+		if snap.overlay(name) == nil || caps.pullDiagnostics {
+			s.publish(name, 0, nil)
+		}
+	}
 }
 
 // publish publishes diagnostics if they changed.

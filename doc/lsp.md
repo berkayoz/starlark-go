@@ -239,7 +239,11 @@ When the client reports a change to a watched file
    - through `window/showMessage`;
    - as a diagnostic at the top of each file that triggered the run.
 
-   The next successful run clears the diagnostic.
+   The next successful run clears the diagnostic. For an open file,
+   the diagnostic is part of the file's diagnostics, pushed or pulled.
+   For a file that isn't open, it is pushed with
+   `textDocument/publishDiagnostics` even when the client pulls
+   diagnostics, since a client pulls them only for open files.
 
 gopls and rust-analyzer similarly ask the build tool for project
 information.
@@ -526,7 +530,11 @@ The server:
   offers it, and UTF-16, the default.
 - **Cancellation.** Honours `$/cancelRequest`: a cancelled request
   fails with `RequestCancelled`, and long requests (references, rename,
-  workspace symbols, call hierarchy) stop early.
+  workspace symbols, call hierarchy) stop early. They stop between
+  files, not within the check of a single file. Checking a file takes
+  milliseconds, and the result is shared by every request on the
+  snapshot, so interrupting it for one cancelled request would only
+  repeat the work for the next.
 - **Progress.** Reports work-done progress while a project loads
   ("Loading …"; the server preloads each project's files so later
   requests are fast) and while the rebuild command runs.

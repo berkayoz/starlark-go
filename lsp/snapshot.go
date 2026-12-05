@@ -202,6 +202,16 @@ func (s *lspSession) retain(snap *snapshot) {
 	s.infoMu.Unlock()
 }
 
+// forget drops the latest modules of files that no longer exist (on
+// disk or in the editor), so that the cache does not retain them.
+func (s *lspSession) forget(names ...string) {
+	s.latestMu.Lock()
+	defer s.latestMu.Unlock()
+	for _, name := range names {
+		delete(s.latest, name)
+	}
+}
+
 // noteLoaded records m as the latest module of its file.
 func (s *lspSession) noteLoaded(m *iface.Module) {
 	if m == nil {
