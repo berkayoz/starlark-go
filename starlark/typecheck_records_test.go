@@ -126,3 +126,77 @@ func TestTypedBuiltinDocumented(t *testing.T) {
 		t.Errorf("documented built-in is not an instance of its signature")
 	}
 }
+
+// Dict shapes nested within collections, for dynamic checks of
+// nested values.
+var (
+	recBedDict = types.NewDictShape("BedDict").
+			AddKey(types.ShapeKey{Name: "name", Type: types.Str, Required: true}).
+			AddKey(types.ShapeKey{Name: "soil", Type: types.Literals("loam", "clay")})
+	recPlantDict = types.NewDictShape("PlantDict").
+			AddKey(types.ShapeKey{Name: "kind", Type: types.Str, Required: true}).
+			AddKey(types.ShapeKey{Name: "beds", Type: types.List(recBedDict)}).
+			AddKey(types.ShapeKey{Name: "byName", Type: types.Dict(types.Str, types.Union(recBedDict, types.None))})
+)
+
+func TestRecordsDynamicNested(t *testing.T) {
+	ev := newDynEval(t)
+	ev.globals = recordsPredeclared()
+	ev.globals["BedDict"] = typeName{recBedDict, recBedDict.Class()}
+	ev.globals["PlantDict"] = typeName{recPlantDict, recPlantDict.Class()}
+	ev.exec(`
+def ret(beds) -> PlantDict:
+    return {"kind": "tomato", "beds": beds}
+
+def arg(p: PlantDict, beds: list[BedDict], m: Mapping[str, Sequence[BedDict]] | None = None) -> int:
+    return len(beds)
+
+def tup(t: tuple[BedDict, int], h: tuple[BedDict, ...], s: Collection[Literal["a", "b"]]) -> None:
+    pass
+
+def dflt(beds: list[BedDict] = [{"name": "a"}], m: dict[str, list[BedDict]] = {"x": [{"name": "b", "soil": "clay"}]}) -> int:
+    return len(beds)
+
+def union(x: list[BedDict] | list[int] | str) -> None:
+    pass
+`)
+	// Return values.
+	ev.exec(`ret([{"name": "a"}])`)
+	ev.exec(`ret([{"name": "a", "soil": "loam"}, {"name": "b"}])`)
+	ev.exec(`ret([])`)
+	ev.assertExecThrows("ret(): returns value of type 'dict[str, list[dict[str, str]] | str]', declares 'PlantDict'",
+		`ret([{"name": "a", "soil": "sand"}])`)
+	ev.assertExecThrows("ret(): returns value of type 'dict[str, list[dict[str, str]] | str]', declares 'PlantDict'",
+		`ret([{"nme": "a"}])`)
+	ev.assertExecThrows("ret(): returns value of type 'dict[str, list[int] | str]', declares 'PlantDict'", `ret([1])`)
+
+	// Arguments.
+	ev.exec(`arg({"kind": "k", "beds": [{"name": "a"}], "byName": {"a": {"name": "a"}, "b": None}}, [{"name": "x"}])`)
+	ev.exec(`arg({"kind": "k"}, [], {"a": [{"name": "a"}], "b": ({"name": "b"},)})`)
+	ev.assertExecThrows("in call to arg(), parameter 'beds' got value of type 'list[dict[str, int]]', want 'list[BedDict]'",
+		`arg({"kind": "k"}, [{"name": 1}])`)
+	ev.assertExecThrows("in call to arg(), parameter 'm' got value of type 'dict[str, list[dict[str, int]]]', want 'Mapping[str, Sequence[BedDict]] | None'",
+		`arg({"kind": "k"}, [], {"a": [{"name": 1}]})`)
+	ev.assertExecThrows("in call to arg(), parameter 'p' got value of type 'dict[str, dict[str, dict[str, str]] | str]', want 'PlantDict'",
+		`arg({"kind": "k", "byName": {"a": {"x": "y"}}}, [])`)
+	ev.exec(`tup(({"name": "a"}, 1), ({"name": "a"}, {"name": "b"}), ["a", "b"])`)
+	ev.exec(`tup(({"name": "a"}, 1), (), set(["a"]))`)
+	ev.assertExecThrows("in call to tup(), parameter 't' got value of type 'tuple[dict[str, str], int, int]', want 'tuple[BedDict, int]'",
+		`tup(({"name": "a"}, 1, 2), (), [])`)
+	ev.assertExecThrows(`in call to tup(), parameter 's' got value of type 'list[str]', want 'Collection[Literal["a", "b"]]'`,
+		`tup(({"name": "a"}, 1), (), ["a", "c"])`)
+	ev.exec(`union([{"name": "a"}])`, `union([1])`, `union("s")`)
+	ev.assertExecThrows("in call to union(), parameter 'x' got value of type 'list[dict[str, str] | int]', want 'list[BedDict] | list[int] | str'",
+		`union([{"name": "a"}, 1])`)
+
+	// Default values (checked when the def statement executes).
+	ev.exec(`dflt()`)
+	ev.assertExecThrows("bad(): parameter 'beds' has default value of type 'list[dict[str, str]]', declares 'list[BedDict]'", `
+def bad(beds: list[BedDict] = [{"nme": "a"}]) -> None:
+    pass
+`)
+
+	// Frozen values (globals of an earlier chunk) are checked the same way.
+	ev.exec(`frozen = [{"name": "a"}]`)
+	ev.exec(`arg({"kind": "k", "beds": frozen}, frozen)`)
+}

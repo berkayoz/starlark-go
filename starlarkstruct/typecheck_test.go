@@ -181,10 +181,14 @@ def want_a(s: struct[{"a": int}]) -> struct[{"a": int}]:
 def want_struct(s: struct, t: struct[{}] | None, u: Any) -> None:
     pass
 
+def want_list(xs: list[struct[{"a": int}]], m: dict[str, Sequence[struct[{"a": int}] | None]]) -> None:
+    pass
+
 def untyped(s):
     return s
 
 [want_a(big) for _ in range(10)]
+want_list([big, big], {"x": (big, None)})
 want_struct(big, big, big)
 untyped(big)
 `, env); err != nil {

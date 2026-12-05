@@ -216,7 +216,20 @@ required flag, and a doc string. Keys need not be identifiers.
   consistent value types (invariant, since dicts are mutable), as in
   PEP 589. Recursive shapes are compared coinductively.
 - Dynamic checks (`DynamicTypeCheck`) of a dict against a dict shape
-  check its keys and values, as for struct types.
+  check its keys and values, as for struct types. Where the wanted
+  type has a dict shape, a struct type or a literal type within the
+  type arguments of a collection type, at any depth (`list[BedDict]`,
+  `Mapping[str, Sequence[BedDict]]`, `tuple[BedDict, int]`, or a union
+  of such types), a list, tuple, set or dict is checked element by
+  element: each element (each key and value of a dict) must be an
+  instance of the corresponding type argument. So a function declared
+  `-> PlantDict` may return `{"kind": "tomato", "beds": [{"name": "a"}]}`
+  for a key `beds: list[BedDict]`, although the type of the inner
+  list, `list[dict[str, str]]`, is not assignable to `list[BedDict]`.
+  The static checker accepts the literal, since its type is an rvalue
+  type (as pyright does for literals); checking the elements is the
+  sound approximation at run time, even for an invariant `list[T]`.
+  Other collections are checked by their types, as before.
 
 A dict shape's name is callable, taking its identifier keys as
 keyword-only arguments, and returning the shape.

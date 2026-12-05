@@ -643,6 +643,20 @@ func isInstance(x Value, t types.Type) bool {
 				return true
 			}
 		}
+		// A collection whose wanted type has such types within its
+		// type arguments is checked element by element, since the
+		// type of the collection (list[dict[str, str]], say) would
+		// not be assignable to it (list[BedDict]).
+		if k&wantDeep != 0 {
+			switch x.(type) {
+			case *List, Tuple, *Set, *Dict:
+				for _, u := range types.Unfold(t) {
+					if wantedKinds(u)&wantDeep != 0 && elemsAreInstances(x, u) {
+						return true
+					}
+				}
+			}
+		}
 	}
 	if shallow := shallowType(x); shallow != nil {
 		if !types.AssignableFrom(t, shallow, TypeContext()) {
@@ -662,30 +676,162 @@ const (
 	wantStruct = 1 << iota
 	wantShape
 	wantLiteral
+	// wantDeep means that the type arguments of a collection type
+	// (an element of t, if t is a union) contain a type of one of
+	// the kinds above, at any depth.
+	wantDeep
 )
 
+// wantedKindsCache memoizes wantedKinds. Types are interned (or, for
+// records and dict shapes, compared by identity), so the cache is
+// keyed by type.
+var wantedKindsCache sync.Map // map[types.Type]int
+
 // wantedKinds reports which kinds of types needing special checks are
-// t, or elements of the union t.
+// t, or elements of the union t, and whether the type arguments of a
+// collection type among them contain such types (wantDeep).
 func wantedKinds(t types.Type) int {
-	kind := func(t types.Type) int {
-		switch t.(type) {
-		case *types.StructType:
-			return wantStruct
-		case *types.DictShape:
-			return wantShape
-		case *types.LiteralType:
-			return wantLiteral
-		}
+	switch t.(type) {
+	case *types.StructType:
+		return wantStruct
+	case *types.DictShape:
+		return wantShape
+	case *types.LiteralType:
+		return wantLiteral
+	case *types.UnionType, *types.ListType, *types.DictType, *types.SetType,
+		*types.FixedTupleType, *types.HomogeneousTupleType,
+		*types.CollectionType, *types.SequenceType, *types.MappingType:
+		// (computed below)
+	default:
 		return 0
 	}
-	if u, ok := t.(*types.UnionType); ok {
-		k := 0
-		for _, e := range u.Types() {
-			k |= kind(e)
-		}
-		return k
+	if k, ok := wantedKindsCache.Load(t); ok {
+		return k.(int)
 	}
-	return kind(t)
+	k := 0
+	for _, u := range types.Unfold(t) {
+		switch u := u.(type) {
+		case *types.StructType:
+			k |= wantStruct
+		case *types.DictShape:
+			k |= wantShape
+		case *types.LiteralType:
+			k |= wantLiteral
+		default:
+			for _, arg := range elemTypeArgs(u) {
+				if wantedKinds(arg) != 0 {
+					k |= wantDeep
+				}
+			}
+		}
+	}
+	wantedKindsCache.Store(t, k)
+	return k
+}
+
+// elemTypeArgs returns the type arguments of a built-in collection
+// type, or nil.
+func elemTypeArgs(t types.Type) []types.Type {
+	switch t := t.(type) {
+	case *types.ListType:
+		return []types.Type{t.ElemType()}
+	case *types.SetType:
+		return []types.Type{t.ElemType()}
+	case *types.CollectionType:
+		return []types.Type{t.ElemType()}
+	case *types.SequenceType:
+		return []types.Type{t.ElemType()}
+	case *types.HomogeneousTupleType:
+		return []types.Type{t.ElemType()}
+	case *types.FixedTupleType:
+		return t.ElemTypes()
+	case *types.DictType:
+		return []types.Type{t.KeyType(), t.ValueType()}
+	case *types.MappingType:
+		return []types.Type{t.KeyType(), t.ValueType()}
+	}
+	return nil
+}
+
+// elemsAreInstances reports whether the collection x is an instance
+// of the collection type t, deciding element by element: whether x
+// is of a kind that t accepts, and each of its elements (or keys and
+// values) is an instance of the corresponding type argument of t. It
+// returns false if t is not a built-in collection type.
+//
+// This is how a list of dicts is checked against list[BedDict]: the
+// type of such a list, list[dict[str, str]], is not assignable to it,
+// but its elements may each have the dict shape. As the static
+// checker accepts a list literal there (its type is an rvalue type),
+// the dynamic check accepts a fresh list whose elements are
+// instances, although list[T] is invariant: checking the elements is
+// the sound approximation at run time.
+func elemsAreInstances(x Value, t types.Type) bool {
+	all := func(seq iter.Seq[Value], elem types.Type) bool {
+		for v := range seq {
+			if !isInstance(v, elem) {
+				return false
+			}
+		}
+		return true
+	}
+	switch x := x.(type) {
+	case *List:
+		switch t := t.(type) {
+		case *types.ListType:
+			return all(x.Elements(), t.ElemType())
+		case *types.SequenceType:
+			return all(x.Elements(), t.ElemType())
+		case *types.CollectionType:
+			return all(x.Elements(), t.ElemType())
+		}
+	case Tuple:
+		switch t := t.(type) {
+		case *types.FixedTupleType:
+			elems := t.ElemTypes()
+			if len(elems) != len(x) {
+				return false
+			}
+			for i, v := range x {
+				if !isInstance(v, elems[i]) {
+					return false
+				}
+			}
+			return true
+		case *types.HomogeneousTupleType:
+			return all(x.Elements(), t.ElemType())
+		case *types.SequenceType:
+			return all(x.Elements(), t.ElemType())
+		case *types.CollectionType:
+			return all(x.Elements(), t.ElemType())
+		}
+	case *Set:
+		switch t := t.(type) {
+		case *types.SetType:
+			return all(x.Elements(), t.ElemType())
+		case *types.CollectionType:
+			return all(x.Elements(), t.ElemType())
+		}
+	case *Dict:
+		var k, v types.Type
+		switch t := t.(type) {
+		case *types.DictType:
+			k, v = t.KeyType(), t.ValueType()
+		case *types.MappingType:
+			k, v = t.KeyType(), t.ValueType()
+		case *types.CollectionType:
+			return all(slices.Values(x.Keys()), t.ElemType())
+		default:
+			return false
+		}
+		for e := x.ht.head; e != nil; e = e.next {
+			if !isInstance(e.key, k) || !isInstance(e.value, v) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // shapeIsInstance reports whether the dict d has the dict shape t:
