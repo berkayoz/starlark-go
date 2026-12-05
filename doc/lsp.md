@@ -149,6 +149,12 @@ The fields of a package are:
   - Directories whose names start with `.` are skipped.
 - `labels`: maps the repository part of a label, `//` or `@name`, to a
   directory. `//` defaults to the root.
+- `repoDefault`: the file that a label naming only a repository,
+  `@name`, loads: a slash-separated path relative to the repository's
+  directory, such as `"lib.star"`. Then `load("@redis", "x")` means
+  `load("@redis//lib.star", "x")`. Without it, `@name` is an invalid
+  label. (Bazel resolves `@repo` to `@repo//:repo`; since the default
+  file differs between hosts, it is configurable here.)
 - `predeclared`: a list of `{"files": glob, "interface": file}`
   entries. The first entry whose glob (relative to the root) matches a
   file gives that file's predeclared environment.
@@ -178,6 +184,7 @@ file name as follows, given the package of the loading file:
 | `@name//path/to/x.star`, `@name//path/to:x.star` | the directory of `labels["@name"]` |
 | `@//path/x.star` | the same as `//path/x.star` |
 | `:x.star`, `x.star`, `sub/x.star` | the directory of the loading file (relative labels) |
+| `@name` | the file `repoDefault` in the directory of `labels["@name"]`, if the package has a `repoDefault` |
 
 - **Paths** use `/`. A path may not contain empty, `.` or `..`
   segments, so a label can't escape the directory it is relative to.
@@ -194,7 +201,14 @@ Auto-import and label completion write labels the same way:
 - they choose the shortest label for the file, with `//` preferred
   among labels of equal length;
 - they drop the extension when the label still resolves to the same
-  file.
+  file;
+- they write `@name` alone when the package has a `repoDefault` and
+  `@name` loads the same file. They never write a short form that
+  doesn't resolve, or that loads another file.
+
+`Package.Label` (package `lsp/project`) writes labels the same way,
+without consulting the file system: it writes `@name` alone only if
+that label resolves to exactly the file (`Package.RepoLabel`).
 
 ## Predeclared environments and interface files
 
@@ -348,8 +362,9 @@ Trigger characters: `.` `"` `'` `/` `=` space `:` `-` `(` `@`.
   types. That covers arguments, list elements and dict values. In a
   path type `T["‸"]` it offers the paths of `T`: the fields, with `[]`
   variants for lists and mappings, one segment at a time.
-- **Load labels.** The repositories (`//`, `@name//`), then the
-  directories and Starlark files under the typed directory.
+- **Load labels.** The repositories (`//`, `@name//`, and `@name`
+  alone if its `repoDefault` file exists), then the directories and
+  Starlark files under the typed directory.
 - **Load symbols.** The names the module exports, with their types.
 - **Auto-import.** Names exported by the modules reachable from the
   file's package (the files under its label directories) that the

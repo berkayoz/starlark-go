@@ -55,6 +55,12 @@
           "propertyNames": {"pattern": "^(//|@[A-Za-z0-9_.+~-]+)$"},
           "additionalProperties": {"type": "string", "minLength": 1}
         },
+        "repoDefault": {
+          "description": "The file that a label naming only a repository, \"@name\", loads: a slash-separated path relative to the repository's directory, such as \"lib.star\". Without it, \"@name\" is an invalid label.",
+          "type": "string",
+          "minLength": 1,
+          "not": {"pattern": "(^/|^\\.\\.?(/|$)|/\\.\\.?(/|$)|//|/$)"}
+        },
         "predeclared": {
           "description": "The predeclared environments of the package's files: the first entry whose glob matches a file applies.",
           "type": "array",

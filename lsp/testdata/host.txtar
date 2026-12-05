@@ -13,6 +13,7 @@ parameters. The project has two packages, "//" (app) and "@dep" (dep).
       "name": "//",
       "root": "app",
       "labels": {"@dep": "dep", "@host": "host/v1", "@env": "env"},
+      "repoDefault": "dep.star",
       "predeclared": [
         {"files": "tests/**/*.star", "interface": "env/test.stari"},
         {"files": "**/*.star", "interface": "env/app.stari"}
@@ -421,6 +422,17 @@ n.‸
 #@ anydiags: yes #@ complete: text, get, keys #@ complete!: color, __getattr__, __setattr__
 d: NoteDict = {"text": "t", "‸"}
 #@ complete!: text, extra
+-- app/c17.star --
+load("‸@dep", "double")  #@ def: dep/dep.star:1:1 #@ hover: module "@dep" #@ hover: Helpers shared by packages.
+x: int = ‸double(2)  #@ def: dep/dep.star:3:5
+-- app/c18.star --
+y = doub‸
+#@ anydiags: yes #@ import(double): load("@dep", "double")
+-- app/c19.star --
+load("@‸
+#@ anydiags: yes #@ complete: @dep, @dep//, @host// #@ complete!: @host, @env
+-- app/c20.star --
+‸load("@host", "Garden")  #@ diag: not found
 -- app/c12.star --
 load("@host//api.stari", "Garden")
 g = Garden()

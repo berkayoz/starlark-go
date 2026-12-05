@@ -68,6 +68,12 @@ type Package struct {
 	// Labels maps the repository part of a load label ("//" or
 	// "@name") to a directory. The default "//" is Root.
 	Labels map[string]string `json:"labels,omitempty"`
+	// RepoDefault, if set, is the file that a label naming only a
+	// repository, "@name", loads: a slash-separated path relative to
+	// the repository's directory, such as "lib.star". (Bazel resolves
+	// @repo to @repo//:repo; the default file differs between hosts.)
+	// Without it, "@name" is an invalid label.
+	RepoDefault string `json:"repoDefault,omitempty"`
 	// Predeclared gives the predeclared environment of the files of
 	// the package: the first entry whose glob matches a file applies.
 	Predeclared []Predeclared `json:"predeclared,omitempty"`
@@ -236,6 +242,9 @@ func (f *File) init() error {
 			labels["//"] = p.Root
 		}
 		p.Labels = labels
+		if p.RepoDefault != "" && !validRelPath(p.RepoDefault) {
+			return fmt.Errorf("packages[%d]: invalid repoDefault %q (want a relative path such as \"lib.star\")", i, p.RepoDefault)
+		}
 		for j := range p.Predeclared {
 			e := &p.Predeclared[j]
 			if e.Files == "" || e.Interface == "" {
@@ -267,6 +276,17 @@ func (f *File) init() error {
 		}
 	}
 	return nil
+}
+
+// validRelPath reports whether p is a slash-separated relative path
+// without empty, "." or ".." segments.
+func validRelPath(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, `\:`) {
+			return false
+		}
+	}
+	return true
 }
 
 func validRepo(k string) bool {
@@ -399,6 +419,10 @@ func (p *Package) rel(name string) (string, bool) {
 //	@name//path/to/x.star  relative to the directory of "@name"
 //	@name//path/to:x.star  the same
 //	:x.star, x.star, a/x   relative to the directory of the file from
+//	@name                  the file RepoDefault of the directory of "@name"
+//
+// The last form, a label naming only a repository, is valid only if
+// the package has a RepoDefault.
 //
 // A label may omit the extension. Paths use "/", and may not contain
 // "." or ".." segments, or escape the directory they are relative to.
@@ -410,7 +434,15 @@ func (p *Package) Resolve(from, module string) (string, error) {
 	case strings.HasPrefix(module, "@"):
 		repo, r, ok := strings.Cut(module, "//")
 		if !ok {
-			return "", fmt.Errorf("invalid label %q: want @name//path", module)
+			if p.RepoDefault == "" || !validRepo(module) {
+				return "", fmt.Errorf("invalid label %q: want @name//path", module)
+			}
+			// A repository's default file.
+			dir, ok := p.Labels[module]
+			if !ok {
+				return "", fmt.Errorf("unknown repository %s in label %q", module, module)
+			}
+			return filepath.Join(dir, filepath.FromSlash(p.RepoDefault)), nil
 		}
 		if repo == "@" {
 			repo = "//"
@@ -458,10 +490,18 @@ func (p *Package) Repos() []string {
 
 // Label returns the label by which a file of the package (from) may
 // load the named file: a label relative to "//" or to a repository,
-// preferring the shortest. It drops a .star or .stari extension if
-// the resulting label still resolves to the same file. It returns ""
-// if no label applies.
+// preferring the shortest, or a label naming only a repository,
+// "@name", if it resolves to exactly that file (see
+// [Package.RepoDefault]). It returns "" if no label applies.
+//
+// Label does not consult the file system. A caller that does may
+// shorten the label further, by [Package.RepoLabel] or by dropping
+// its extension, when the shorter label loads the same file (see
+// [go.starlark.net/types/iface.Candidates]).
 func (p *Package) Label(from, name string) string {
+	if repo := p.RepoLabel(from, name); repo != "" {
+		return repo
+	}
 	best := ""
 	for _, repo := range p.Repos() {
 		dir := p.Labels[repo]
@@ -479,6 +519,24 @@ func (p *Package) Label(from, name string) string {
 		}
 	}
 	return best
+}
+
+// RepoLabel returns the label "@name" naming only a repository that
+// resolves to exactly the named file (see [Package.RepoDefault]), or
+// "".
+func (p *Package) RepoLabel(from, name string) string {
+	if p.RepoDefault == "" {
+		return ""
+	}
+	for _, repo := range p.Repos() {
+		if repo == "//" {
+			continue
+		}
+		if target, err := p.Resolve(from, repo); err == nil && target == name {
+			return repo
+		}
+	}
+	return ""
 }
 
 // Match reports whether the slash-separated relative name matches the

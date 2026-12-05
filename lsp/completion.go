@@ -735,6 +735,10 @@ func (s *server) reachableModules(snap *snapshot, from string, pkg *project.Pack
 				}
 			}
 		}
+		// A label naming only a repository, if it loads the file.
+		if repo := repoLabel(snap, pkg, from, name); repo != "" {
+			label = repo
+		}
 		// A .star file shadowed by its interface file is not
 		// separately loadable.
 		if strings.HasSuffix(name, ".star") && snap.exists(name+"i") {
@@ -747,6 +751,41 @@ func (s *server) reachableModules(snap *snapshot, from string, pkg *project.Pack
 		out = append(out, reachable{name, label})
 	}
 	return out
+}
+
+// repoLabel returns the label "@name" naming only a repository (see
+// [project.Package.RepoDefault]) that loads the named file, or "": the
+// first of the files tried for the label (see [iface.Candidates]) that
+// exists must be that file. So it never returns a label that does not
+// resolve, or that loads another file.
+func repoLabel(snap *snapshot, pkg *project.Package, from, name string) string {
+	if pkg.RepoDefault == "" {
+		return ""
+	}
+	for _, repo := range pkg.Repos() {
+		if repo == "//" {
+			continue
+		}
+		target, err := pkg.Resolve(from, repo)
+		if err != nil {
+			continue
+		}
+		if loaded := existingCandidate(snap, target); loaded == name {
+			return repo
+		}
+	}
+	return ""
+}
+
+// existingCandidate returns the file that a label resolving to target
+// loads: the first of its candidates that exists, or "".
+func existingCandidate(snap *snapshot, target string) string {
+	for _, cand := range iface.Candidates(target) {
+		if snap.exists(cand) {
+			return cand
+		}
+	}
+	return ""
 }
 
 // Load statements: labels and symbols.
@@ -798,6 +837,14 @@ func (c *completer) completeLabel(typed string) {
 			for _, r := range pkg.Repos() {
 				if r != "//" {
 					c.add(r+"//", protocol.CompletionItemKindModule, pkg.Labels[r], "", start, r+"//", "0")
+					// The repository's default module, if it exists.
+					if pkg.RepoDefault != "" {
+						if target, err := pkg.Resolve(c.a.name, r); err == nil {
+							if loaded := existingCandidate(snap, target); loaded != "" {
+								c.add(r, protocol.CompletionItemKindModule, loaded, "", start, r, "0")
+							}
+						}
+					}
 				}
 			}
 			return

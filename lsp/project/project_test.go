@@ -250,3 +250,54 @@ func TestSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestRepoDefault(t *testing.T) {
+	f, err := Parse("/w/starlark-project.json", []byte(`{"version": 1, "packages": [
+		{"root": "app", "labels": {"@redis": "deps/redis", "@lib": "deps/lib"}, "repoDefault": "lib.star"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := f.Packages[0]
+	from := "/w/app/main.star"
+	for _, test := range []struct{ label, want string }{
+		{"@redis", "/w/deps/redis/lib.star"},
+		{"@redis//x.star", "/w/deps/redis/x.star"},
+		{"@nope", "error: unknown repository @nope"},
+		{"@", "error: invalid label"},
+		{"@a b", "error: invalid label"},
+	} {
+		got, err := p.Resolve(from, test.label)
+		if err != nil {
+			got = "error: " + err.Error()
+		}
+		if got != test.want && !(strings.HasPrefix(test.want, "error: ") && strings.HasPrefix(got, test.want)) {
+			t.Errorf("Resolve(%q) = %q, want %q", test.label, got, test.want)
+		}
+	}
+	for _, test := range []struct{ name, want string }{
+		{"/w/deps/redis/lib.star", "@redis"},
+		{"/w/deps/redis/lib.stari", "@redis//lib.stari"}, // (Label does not consult the file system)
+		{"/w/deps/redis/x.star", "@redis//x.star"},
+		{"/w/app/lib.star", "//lib.star"},
+	} {
+		if got := p.Label(from, test.name); got != test.want {
+			t.Errorf("Label(%s) = %q, want %q", test.name, got, test.want)
+		}
+	}
+
+	// Without repoDefault, @name is invalid, and never written.
+	q := parseExample(t).Packages[0]
+	if _, err := q.Resolve(from, "@dep"); err == nil || !strings.Contains(err.Error(), "want @name//path") {
+		t.Errorf("Resolve(@dep) without repoDefault: %v", err)
+	}
+	if got := q.RepoLabel(from, "/w/dep/lib.star"); got != "" {
+		t.Errorf("RepoLabel without repoDefault = %q", got)
+	}
+
+	for _, bad := range []string{"../x.star", "/abs.star", "a//b", "./x"} {
+		_, err := Parse("/w/starlark-project.json", []byte(`{"version": 1, "packages": [{"root": ".", "repoDefault": "`+bad+`"}]}`))
+		if err == nil || !strings.Contains(err.Error(), "invalid repoDefault") {
+			t.Errorf("repoDefault %q: got %v", bad, err)
+		}
+	}
+}
