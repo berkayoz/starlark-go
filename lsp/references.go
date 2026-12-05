@@ -129,7 +129,7 @@ func identAt(f *syntax.File, p syntax.Position) *syntax.Ident {
 
 // paramOf records in sym the function of a parameter, if the
 // declaration id is a parameter of a def statement.
-func (s *Snapshot) paramOf(m *iface.Module, id *syntax.Ident, sym *symbol) {
+func (s *snapshot) paramOf(m *iface.Module, id *syntax.Ident, sym *symbol) {
 	if m == nil || m.File == nil {
 		return
 	}
@@ -150,7 +150,7 @@ func (s *Snapshot) paramOf(m *iface.Module, id *syntax.Ident, sym *symbol) {
 
 // searchFiles returns the files in which to look for references: the
 // files of the project of the named file, and the open files.
-func (s *Server) searchFiles(snap *Snapshot, name string) []string {
+func (s *server) searchFiles(snap *snapshot, name string) []string {
 	seen := make(map[string]bool)
 	var files []string
 	add := func(n string) {
@@ -187,7 +187,7 @@ func within(name, dir string) bool {
 }
 
 // findRefs returns the references to a symbol in the files.
-func (s *Server) findRefs(ctx context.Context, snap *Snapshot, sym *symbol, files []string) []ref {
+func (s *server) findRefs(ctx context.Context, snap *snapshot, sym *symbol, files []string) []ref {
 	var refs []ref
 	seen := make(map[string]bool)
 	addRef := func(r ref) {
@@ -390,7 +390,7 @@ func (a *analysis) refsAt(sym *symbol, n syntax.Node, path []syntax.Node, add fu
 	}
 }
 
-func (s *Server) references(ctx context.Context, snap *Snapshot, p *protocol.ReferenceParams) (any, error) {
+func (s *server) references(ctx context.Context, snap *snapshot, p *protocol.ReferenceParams) (any, error) {
 	a, m, err := s.open(snap, p.TextDocument.URI)
 	if err != nil {
 		return nil, nil
@@ -427,7 +427,7 @@ func appendUniq(xs []string, x string) []string {
 	return append(xs, x)
 }
 
-func (s *Server) documentHighlight(ctx context.Context, snap *Snapshot, p *protocol.DocumentHighlightParams) (any, error) {
+func (s *server) documentHighlight(ctx context.Context, snap *snapshot, p *protocol.DocumentHighlightParams) (any, error) {
 	a, m, err := s.open(snap, p.TextDocument.URI)
 	if err != nil {
 		return nil, nil
@@ -455,7 +455,7 @@ func (s *Server) documentHighlight(ctx context.Context, snap *Snapshot, p *proto
 }
 
 // renameError returns the reason a target cannot be renamed, or "".
-func (s *Server) renameError(snap *Snapshot, a *analysis, t *target, sym *symbol) string {
+func (s *server) renameError(snap *snapshot, a *analysis, t *target, sym *symbol) string {
 	if sym == nil {
 		switch t.kind {
 		case tName:
@@ -498,7 +498,7 @@ func (s *Server) renameError(snap *Snapshot, a *analysis, t *target, sym *symbol
 	return ""
 }
 
-func (s *Server) prepareRename(ctx context.Context, snap *Snapshot, p *protocol.PrepareRenameParams) (any, error) {
+func (s *server) prepareRename(ctx context.Context, snap *snapshot, p *protocol.PrepareRenameParams) (any, error) {
 	a, m, err := s.open(snap, p.TextDocument.URI)
 	if err != nil {
 		return nil, nil
@@ -522,7 +522,7 @@ func (s *Server) prepareRename(ctx context.Context, snap *Snapshot, p *protocol.
 // possibleAnnotation is the change annotation of possible references.
 const possibleAnnotation = "possible"
 
-func (s *Server) rename(ctx context.Context, snap *Snapshot, p *protocol.RenameParams) (any, error) {
+func (s *server) rename(ctx context.Context, snap *snapshot, p *protocol.RenameParams) (any, error) {
 	a, m, err := s.open(snap, p.TextDocument.URI)
 	if err != nil {
 		return nil, err
@@ -582,7 +582,7 @@ func (s *Server) rename(ctx context.Context, snap *Snapshot, p *protocol.RenameP
 	if caps.changeAnnotations {
 		for _, name := range order {
 			var version *int32
-			if o := snap.Overlay(name); o != nil {
+			if o := snap.overlay(name); o != nil {
 				v := o.Version
 				version = &v
 			}

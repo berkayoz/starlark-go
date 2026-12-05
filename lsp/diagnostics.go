@@ -30,13 +30,13 @@ func isStarlark(name string) bool {
 
 // diagnose computes and publishes (or asks the client to pull) the
 // diagnostics of the open files.
-func (s *Server) diagnose() {
+func (s *server) diagnose() {
 	defer func() {
 		if r := recover(); r != nil {
 			s.logf("panic computing diagnostics: %v", r)
 		}
 	}()
-	snap := s.session.Snapshot()
+	snap := s.session.snapshot()
 	caps := s.capabilities()
 	if caps.pullDiagnostics {
 		if caps.diagnosticRefresh {
@@ -50,11 +50,11 @@ func (s *Server) diagnose() {
 				continue
 			}
 			diags := s.fileDiagnostics(snap, name, caps.utf8)
-			s.publish(name, snap.Overlay(name).Version, diags)
+			s.publish(name, snap.overlay(name).Version, diags)
 		}
 		// Files with rebuild errors that are not open.
 		for name, diags := range s.rebuild.diagnostics() {
-			if snap.Overlay(name) == nil {
+			if snap.overlay(name) == nil {
 				s.publish(name, 0, s.rebuildDiagnostics(snap, name, diags, caps.utf8))
 			}
 		}
@@ -63,7 +63,7 @@ func (s *Server) diagnose() {
 }
 
 // publish publishes diagnostics if they changed.
-func (s *Server) publish(name string, version int32, diags []protocol.Diagnostic) {
+func (s *server) publish(name string, version int32, diags []protocol.Diagnostic) {
 	if diags == nil {
 		diags = []protocol.Diagnostic{}
 	}
@@ -83,7 +83,7 @@ func (s *Server) publish(name string, version int32, diags []protocol.Diagnostic
 	})
 }
 
-func (s *Server) clearDiagnostics(name string) {
+func (s *server) clearDiagnostics(name string) {
 	if s.capabilities().pullDiagnostics {
 		return
 	}
@@ -93,7 +93,7 @@ func (s *Server) clearDiagnostics(name string) {
 	s.publish(name, 0, nil)
 }
 
-func (s *Server) pullDiagnostics(ctx context.Context, snap *Snapshot, p *protocol.DocumentDiagnosticParams) (any, error) {
+func (s *server) pullDiagnostics(ctx context.Context, snap *snapshot, p *protocol.DocumentDiagnosticParams) (any, error) {
 	name := uriToPath(p.TextDocument.URI)
 	var items []protocol.Diagnostic
 	if name != "" && isStarlark(name) {
@@ -130,7 +130,7 @@ type diagnosticData struct {
 }
 
 // fileDiagnostics returns the diagnostics of a file.
-func (s *Server) fileDiagnostics(snap *Snapshot, name string, utf8 bool) []protocol.Diagnostic {
+func (s *server) fileDiagnostics(snap *snapshot, name string, utf8 bool) []protocol.Diagnostic {
 	content, err := snap.ReadFile(name)
 	if err != nil {
 		return nil
@@ -168,7 +168,7 @@ func (s *Server) fileDiagnostics(snap *Snapshot, name string, utf8 bool) []proto
 	return diags
 }
 
-func (s *Server) rebuildDiagnostics(snap *Snapshot, name string, msgs []string, utf8 bool) []protocol.Diagnostic {
+func (s *server) rebuildDiagnostics(snap *snapshot, name string, msgs []string, utf8 bool) []protocol.Diagnostic {
 	var diags []protocol.Diagnostic
 	for _, msg := range msgs {
 		diags = append(diags, protocol.Diagnostic{

@@ -39,10 +39,10 @@ type Options struct {
 	Log io.Writer
 }
 
-// A Server is a Starlark language server, connected to one client.
-type Server struct {
+// A server is a Starlark language server, connected to one client.
+type server struct {
 	conn    *jsonrpc2.Conn
-	session *Session
+	session *lspSession
 	opts    Options
 	logger  *log.Logger
 
@@ -87,15 +87,15 @@ type clientCaps struct {
 // Serve serves the language server protocol on the stream (r, w)
 // until the client disconnects or exits, or ctx is done.
 func Serve(ctx context.Context, r io.Reader, w io.Writer, opts *Options) error {
-	s := NewServer(jsonrpc2.NewConn(r, w), opts)
+	s := newServer(jsonrpc2.NewConn(r, w), opts)
 	return s.run(ctx)
 }
 
-// NewServer returns a server for the connection.
-func NewServer(conn *jsonrpc2.Conn, opts *Options) *Server {
-	s := &Server{
+// newServer returns a server for the connection.
+func newServer(conn *jsonrpc2.Conn, opts *Options) *server {
+	s := &server{
 		conn:      conn,
-		session:   NewSession(),
+		session:   newSession(),
 		published: make(map[string]string),
 		loaded:    make(map[string]bool),
 	}
@@ -120,7 +120,7 @@ func NewServer(conn *jsonrpc2.Conn, opts *Options) *Server {
 // errExit is returned by run after an exit notification.
 var errExit = fmt.Errorf("exit")
 
-func (s *Server) run(ctx context.Context) error {
+func (s *server) run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	err := s.conn.Run(ctx, func(ctx context.Context, req *jsonrpc2.Request, reply jsonrpc2.Replier) {
@@ -136,10 +136,10 @@ func (s *Server) run(ctx context.Context) error {
 	return err
 }
 
-func (s *Server) logf(format string, args ...any) { s.logger.Printf(format, args...) }
+func (s *server) logf(format string, args ...any) { s.logger.Printf(format, args...) }
 
 // handle dispatches a message. It is called in order of arrival.
-func (s *Server) handle(ctx context.Context, req *jsonrpc2.Request, reply jsonrpc2.Replier) {
+func (s *server) handle(ctx context.Context, req *jsonrpc2.Request, reply jsonrpc2.Replier) {
 	s.mu.Lock()
 	state := s.state
 	s.mu.Unlock()
@@ -184,7 +184,7 @@ func (s *Server) handle(ctx context.Context, req *jsonrpc2.Request, reply jsonrp
 	}
 	// The request runs on the current snapshot, concurrently with
 	// later messages.
-	snap := s.session.Snapshot()
+	snap := s.session.snapshot()
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -201,11 +201,11 @@ func (s *Server) handle(ctx context.Context, req *jsonrpc2.Request, reply jsonrp
 }
 
 // A requestHandler handles a request on a snapshot.
-type requestHandler func(s *Server, ctx context.Context, snap *Snapshot, params json.RawMessage) (any, error)
+type requestHandler func(s *server, ctx context.Context, snap *snapshot, params json.RawMessage) (any, error)
 
 // handler adapts a typed handler.
-func handler[P any](f func(s *Server, ctx context.Context, snap *Snapshot, params *P) (any, error)) requestHandler {
-	return func(s *Server, ctx context.Context, snap *Snapshot, raw json.RawMessage) (any, error) {
+func handler[P any](f func(s *server, ctx context.Context, snap *snapshot, params *P) (any, error)) requestHandler {
+	return func(s *server, ctx context.Context, snap *snapshot, raw json.RawMessage) (any, error) {
 		p := new(P)
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, p); err != nil {
@@ -220,27 +220,27 @@ var requestHandlers map[string]requestHandler
 
 func init() {
 	requestHandlers = map[string]requestHandler{
-		protocol.MethodTextDocumentCompletion:           handler((*Server).completion),
-		protocol.MethodTextDocumentHover:                handler((*Server).hover),
-		protocol.MethodTextDocumentSignatureHelp:        handler((*Server).signatureHelp),
-		protocol.MethodTextDocumentDefinition:           handler((*Server).definition),
-		protocol.MethodTextDocumentTypeDefinition:       handler((*Server).typeDefinition),
-		protocol.MethodTextDocumentReferences:           handler((*Server).references),
-		protocol.MethodTextDocumentDocumentHighlight:    handler((*Server).documentHighlight),
-		protocol.MethodTextDocumentPrepareRename:        handler((*Server).prepareRename),
-		protocol.MethodTextDocumentRename:               handler((*Server).rename),
-		protocol.MethodTextDocumentDocumentSymbol:       handler((*Server).documentSymbol),
-		protocol.MethodWorkspaceSymbol:                  handler((*Server).workspaceSymbol),
-		protocol.MethodTextDocumentPrepareCallHierarchy: handler((*Server).prepareCallHierarchy),
-		protocol.MethodCallHierarchyIncomingCalls:       handler((*Server).incomingCalls),
-		protocol.MethodCallHierarchyOutgoingCalls:       handler((*Server).outgoingCalls),
-		protocol.MethodTextDocumentCodeAction:           handler((*Server).codeAction),
-		protocol.MethodTextDocumentFormatting:           handler((*Server).formatting),
-		protocol.MethodTextDocumentDiagnostic:           handler((*Server).pullDiagnostics),
+		protocol.MethodTextDocumentCompletion:           handler((*server).completion),
+		protocol.MethodTextDocumentHover:                handler((*server).hover),
+		protocol.MethodTextDocumentSignatureHelp:        handler((*server).signatureHelp),
+		protocol.MethodTextDocumentDefinition:           handler((*server).definition),
+		protocol.MethodTextDocumentTypeDefinition:       handler((*server).typeDefinition),
+		protocol.MethodTextDocumentReferences:           handler((*server).references),
+		protocol.MethodTextDocumentDocumentHighlight:    handler((*server).documentHighlight),
+		protocol.MethodTextDocumentPrepareRename:        handler((*server).prepareRename),
+		protocol.MethodTextDocumentRename:               handler((*server).rename),
+		protocol.MethodTextDocumentDocumentSymbol:       handler((*server).documentSymbol),
+		protocol.MethodWorkspaceSymbol:                  handler((*server).workspaceSymbol),
+		protocol.MethodTextDocumentPrepareCallHierarchy: handler((*server).prepareCallHierarchy),
+		protocol.MethodCallHierarchyIncomingCalls:       handler((*server).incomingCalls),
+		protocol.MethodCallHierarchyOutgoingCalls:       handler((*server).outgoingCalls),
+		protocol.MethodTextDocumentCodeAction:           handler((*server).codeAction),
+		protocol.MethodTextDocumentFormatting:           handler((*server).formatting),
+		protocol.MethodTextDocumentDiagnostic:           handler((*server).pullDiagnostics),
 	}
 }
 
-func (s *Server) initialize(params *protocol.InitializeParams) (any, error) {
+func (s *server) initialize(params *protocol.InitializeParams) (any, error) {
 	caps := params.Capabilities
 	var c clientCaps
 	if g := caps.General; g != nil {
@@ -308,7 +308,7 @@ func (s *Server) initialize(params *protocol.InitializeParams) (any, error) {
 	s.folders = folders
 	s.state = stateInitialized
 	s.mu.Unlock()
-	s.session.Update(Change{Folders: folders})
+	s.session.Update(change{Folders: folders})
 
 	encoding := protocol.PositionEncodingKindUTF16
 	if c.utf8 {
@@ -362,7 +362,7 @@ func (s *Server) initialize(params *protocol.InitializeParams) (any, error) {
 }
 
 // notify handles a notification.
-func (s *Server) notify(ctx context.Context, method string, raw json.RawMessage) error {
+func (s *server) notify(ctx context.Context, method string, raw json.RawMessage) error {
 	switch method {
 	case protocol.MethodInitialized:
 		go s.afterInitialized()
@@ -375,7 +375,7 @@ func (s *Server) notify(ctx context.Context, method string, raw json.RawMessage)
 		if name == "" {
 			return nil
 		}
-		s.session.Update(Change{Overlays: map[string]*Overlay{name: {Content: []byte(p.TextDocument.Text), Version: p.TextDocument.Version}}})
+		s.session.Update(change{Overlays: map[string]*overlay{name: {Content: []byte(p.TextDocument.Text), Version: p.TextDocument.Version}}})
 		s.changed()
 	case protocol.MethodTextDocumentDidChange:
 		var p protocol.DidChangeTextDocumentParams
@@ -386,8 +386,8 @@ func (s *Server) notify(ctx context.Context, method string, raw json.RawMessage)
 		if name == "" {
 			return nil
 		}
-		snap := s.session.Snapshot()
-		o := snap.Overlay(name)
+		snap := s.session.snapshot()
+		o := snap.overlay(name)
 		if o == nil {
 			return fmt.Errorf("change to %s, which is not open", name)
 		}
@@ -409,7 +409,7 @@ func (s *Server) notify(ctx context.Context, method string, raw json.RawMessage)
 			next = append(next, content[end:]...)
 			content = next
 		}
-		s.session.Update(Change{Overlays: map[string]*Overlay{name: {Content: content, Version: p.TextDocument.Version}}})
+		s.session.Update(change{Overlays: map[string]*overlay{name: {Content: content, Version: p.TextDocument.Version}}})
 		s.changed()
 	case protocol.MethodTextDocumentDidClose:
 		var p protocol.DidCloseTextDocumentParams
@@ -420,7 +420,7 @@ func (s *Server) notify(ctx context.Context, method string, raw json.RawMessage)
 		if name == "" {
 			return nil
 		}
-		s.session.Update(Change{Overlays: map[string]*Overlay{name: nil}})
+		s.session.Update(change{Overlays: map[string]*overlay{name: nil}})
 		s.clearDiagnostics(name)
 		s.changed()
 	case protocol.MethodTextDocumentDidSave:
@@ -454,7 +454,7 @@ func (s *Server) notify(ctx context.Context, method string, raw json.RawMessage)
 		}
 		s.folders = folders
 		s.mu.Unlock()
-		s.session.Update(Change{Folders: folders})
+		s.session.Update(change{Folders: folders})
 		go s.loadWorkspace()
 		s.changed()
 	case protocol.MethodWorkspaceDidChangeConfiguration:
@@ -463,13 +463,13 @@ func (s *Server) notify(ctx context.Context, method string, raw json.RawMessage)
 	return nil
 }
 
-func (s *Server) utf8() bool {
+func (s *server) utf8() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.caps.utf8
 }
 
-func (s *Server) capabilities() clientCaps {
+func (s *server) capabilities() clientCaps {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.caps
@@ -478,13 +478,13 @@ func (s *Server) capabilities() clientCaps {
 // afterInitialized runs after the initialized notification: it
 // fetches the configuration, registers file watchers, and loads the
 // workspace's projects.
-func (s *Server) afterInitialized() {
+func (s *server) afterInitialized() {
 	s.fetchConfiguration()
 	s.loadWorkspace()
 }
 
 // fetchConfiguration reads the "starlark" settings of the client.
-func (s *Server) fetchConfiguration() {
+func (s *server) fetchConfiguration() {
 	if !s.capabilities().configuration {
 		return
 	}
@@ -516,7 +516,7 @@ func (s *Server) fetchConfiguration() {
 
 // projects returns the project files of the workspace folders and of
 // the open files, in order.
-func (s *Server) projects(snap *Snapshot) []*project.File {
+func (s *server) projects(snap *snapshot) []*project.File {
 	seen := make(map[string]bool)
 	var projs []*project.File
 	add := func(p *project.File) {
@@ -553,8 +553,8 @@ func (s *Server) projects(snap *Snapshot) []*project.File {
 // loadWorkspace loads the files of the workspace's projects that have
 // not been loaded yet, with progress, so that later requests are
 // fast, and registers the file watchers.
-func (s *Server) loadWorkspace() {
-	snap := s.session.Snapshot()
+func (s *server) loadWorkspace() {
+	snap := s.session.snapshot()
 	projs := s.projects(snap)
 	s.registerWatchers(snap, projs)
 	for _, p := range projs {
@@ -594,7 +594,7 @@ func displayName(p *project.File) string {
 
 // withProgress runs f, reporting work-done progress to the client if
 // it supports it.
-func (s *Server) withProgress(title string, f func(report func(msg string, pct uint32))) {
+func (s *server) withProgress(title string, f func(report func(msg string, pct uint32))) {
 	if !s.capabilities().workDoneProgress {
 		f(func(string, uint32) {})
 		return
@@ -622,7 +622,7 @@ func (s *Server) withProgress(title string, f func(report func(msg string, pct u
 }
 
 // filesChanged handles changes to files on disk.
-func (s *Server) filesChanged(changes []protocol.FileEvent) {
+func (s *server) filesChanged(changes []protocol.FileEvent) {
 	var names []string
 	projectChanged := false
 	for _, c := range changes {
@@ -638,8 +638,8 @@ func (s *Server) filesChanged(changes []protocol.FileEvent) {
 	if len(names) == 0 {
 		return
 	}
-	old := s.session.Snapshot()
-	snap := s.session.Update(Change{Disk: names})
+	old := s.session.snapshot()
+	snap := s.session.Update(change{Disk: names})
 	if projectChanged {
 		s.mu.Lock()
 		for _, name := range names {
@@ -662,7 +662,7 @@ func (s *Server) filesChanged(changes []protocol.FileEvent) {
 }
 
 // changed schedules the computation of diagnostics after a change.
-func (s *Server) changed() {
+func (s *server) changed() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.diagTimer != nil {
@@ -672,7 +672,7 @@ func (s *Server) changed() {
 }
 
 // registerWatchers registers the watched files with the client.
-func (s *Server) registerWatchers(snap *Snapshot, projs []*project.File) {
+func (s *server) registerWatchers(snap *snapshot, projs []*project.File) {
 	caps := s.capabilities()
 	if !caps.dynamicWatch {
 		return
@@ -762,6 +762,6 @@ func (s *Server) registerWatchers(snap *Snapshot, projs []*project.File) {
 }
 
 // showMessage shows a message to the user.
-func (s *Server) showMessage(typ protocol.MessageType, msg string) {
+func (s *server) showMessage(typ protocol.MessageType, msg string) {
 	s.conn.Notify(protocol.MethodWindowShowMessage, &protocol.ShowMessageParams{Type: typ, Message: msg})
 }

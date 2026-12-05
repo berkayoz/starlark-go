@@ -19,7 +19,7 @@ import (
 )
 
 // open returns the analysis of the file of a URI, and its mapper.
-func (s *Server) open(snap *Snapshot, uri protocol.DocumentURI) (*analysis, *mapper, error) {
+func (s *server) open(snap *snapshot, uri protocol.DocumentURI) (*analysis, *mapper, error) {
 	name := uriToPath(uri)
 	if name == "" {
 		return nil, nil, fmt.Errorf("not a file URI: %s", uri)
@@ -31,7 +31,7 @@ func (s *Server) open(snap *Snapshot, uri protocol.DocumentURI) (*analysis, *map
 	return a, newMapper(a.content, s.utf8()), nil
 }
 
-func (s *Server) hover(ctx context.Context, snap *Snapshot, p *protocol.HoverParams) (any, error) {
+func (s *server) hover(ctx context.Context, snap *snapshot, p *protocol.HoverParams) (any, error) {
 	a, m, err := s.open(snap, p.TextDocument.URI)
 	if err != nil {
 		return nil, nil

@@ -127,7 +127,7 @@ func isConstName(name string) bool {
 	return hasUpper
 }
 
-func (s *Server) documentSymbol(ctx context.Context, snap *Snapshot, p *protocol.DocumentSymbolParams) (any, error) {
+func (s *server) documentSymbol(ctx context.Context, snap *snapshot, p *protocol.DocumentSymbolParams) (any, error) {
 	a, m, err := s.open(snap, p.TextDocument.URI)
 	if err != nil || a.file() == nil {
 		return []protocol.DocumentSymbol{}, nil
@@ -169,7 +169,7 @@ func fuzzyMatch(query, name string) bool {
 
 const maxWorkspaceSymbols = 500
 
-func (s *Server) workspaceSymbol(ctx context.Context, snap *Snapshot, p *protocol.WorkspaceSymbolParams) (any, error) {
+func (s *server) workspaceSymbol(ctx context.Context, snap *snapshot, p *protocol.WorkspaceSymbolParams) (any, error) {
 	seen := make(map[string]bool)
 	var files []string
 	for _, proj := range s.projects(snap) {
@@ -238,7 +238,7 @@ func containerName(container, file string) string {
 // Call hierarchy.
 
 // callItem returns the call hierarchy item of a def statement.
-func (s *Server) callItem(snap *Snapshot, name string, def *syntax.DefStmt) (protocol.CallHierarchyItem, bool) {
+func (s *server) callItem(snap *snapshot, name string, def *syntax.DefStmt) (protocol.CallHierarchyItem, bool) {
 	content, err := snap.ReadFile(name)
 	if err != nil {
 		return protocol.CallHierarchyItem{}, false
@@ -255,7 +255,7 @@ func (s *Server) callItem(snap *Snapshot, name string, def *syntax.DefStmt) (pro
 }
 
 // moduleItem returns the call hierarchy item of a file's toplevel.
-func (s *Server) moduleItem(snap *Snapshot, name string) protocol.CallHierarchyItem {
+func (s *server) moduleItem(snap *snapshot, name string) protocol.CallHierarchyItem {
 	content, _ := snap.ReadFile(name)
 	m := newMapper(content, s.utf8())
 	r := m.rangeOf(0, len(content))
@@ -268,7 +268,7 @@ func (s *Server) moduleItem(snap *Snapshot, name string) protocol.CallHierarchyI
 	}
 }
 
-func (s *Server) prepareCallHierarchy(ctx context.Context, snap *Snapshot, p *protocol.CallHierarchyPrepareParams) (any, error) {
+func (s *server) prepareCallHierarchy(ctx context.Context, snap *snapshot, p *protocol.CallHierarchyPrepareParams) (any, error) {
 	a, m, err := s.open(snap, p.TextDocument.URI)
 	if err != nil {
 		return nil, nil
@@ -292,7 +292,7 @@ func (s *Server) prepareCallHierarchy(ctx context.Context, snap *Snapshot, p *pr
 
 // defAt returns the module and def statement named at the selection
 // range of a call hierarchy item.
-func (s *Server) defAt(snap *Snapshot, item protocol.CallHierarchyItem) (*iface.Module, *syntax.DefStmt) {
+func (s *server) defAt(snap *snapshot, item protocol.CallHierarchyItem) (*iface.Module, *syntax.DefStmt) {
 	name := uriToPath(item.URI)
 	a, err := snap.analyze(name)
 	if err != nil || a.file() == nil {
@@ -307,7 +307,7 @@ func (s *Server) defAt(snap *Snapshot, item protocol.CallHierarchyItem) (*iface.
 	return a.mod, defOf(a.mod, id)
 }
 
-func (s *Server) incomingCalls(ctx context.Context, snap *Snapshot, p *protocol.CallHierarchyIncomingCallsParams) (any, error) {
+func (s *server) incomingCalls(ctx context.Context, snap *snapshot, p *protocol.CallHierarchyIncomingCallsParams) (any, error) {
 	mod, def := s.defAt(snap, p.Item)
 	if def == nil {
 		return []protocol.CallHierarchyIncomingCall{}, nil
@@ -383,7 +383,7 @@ func calleeIdent(call *syntax.CallExpr) *syntax.Ident {
 	return id
 }
 
-func (s *Server) outgoingCalls(ctx context.Context, snap *Snapshot, p *protocol.CallHierarchyOutgoingCallsParams) (any, error) {
+func (s *server) outgoingCalls(ctx context.Context, snap *snapshot, p *protocol.CallHierarchyOutgoingCallsParams) (any, error) {
 	mod, def := s.defAt(snap, p.Item)
 	out := []protocol.CallHierarchyOutgoingCall{}
 	if def == nil {

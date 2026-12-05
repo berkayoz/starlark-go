@@ -18,7 +18,7 @@ import (
 	"go.starlark.net/types/iface"
 )
 
-func (s *Server) codeAction(ctx context.Context, snap *Snapshot, p *protocol.CodeActionParams) (any, error) {
+func (s *server) codeAction(ctx context.Context, snap *snapshot, p *protocol.CodeActionParams) (any, error) {
 	a, m, err := s.open(snap, p.TextDocument.URI)
 	out := []protocol.Or_Command_CodeAction{}
 	if err != nil {
@@ -58,7 +58,7 @@ var pathFieldRE = regexp.MustCompile(`has no field "((?:[^"\\]|\\.)*)" in path "
 
 // spellingFix returns the quick fix of a diagnostic with a spelling
 // suggestion, or nil.
-func (s *Server) spellingFix(a *analysis, m *mapper, uri protocol.DocumentURI, d protocol.Diagnostic) *protocol.CodeAction {
+func (s *server) spellingFix(a *analysis, m *mapper, uri protocol.DocumentURI, d protocol.Diagnostic) *protocol.CodeAction {
 	data, ok := d.Data.(map[string]any)
 	if !ok {
 		return nil
@@ -249,7 +249,7 @@ func formatLoad(mod string, args []loadArg) string {
 	return "load(\n    " + strings.Join(parts, ",\n    ") + ",\n)\n"
 }
 
-func (s *Server) formatting(ctx context.Context, snap *Snapshot, p *protocol.DocumentFormattingParams) (any, error) {
+func (s *server) formatting(ctx context.Context, snap *snapshot, p *protocol.DocumentFormattingParams) (any, error) {
 	name := uriToPath(p.TextDocument.URI)
 	content, err := snap.ReadFile(name)
 	if err != nil {

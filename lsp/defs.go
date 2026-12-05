@@ -15,14 +15,14 @@ import (
 
 // An analysis is the analysis of one file in a snapshot.
 type analysis struct {
-	snap    *Snapshot
+	snap    *snapshot
 	name    string
 	content []byte
 	mod     *iface.Module // nil if the file could not be read
 	info    *types.Info   // nil if the file has no type information
 }
 
-func (s *Snapshot) analyze(name string) (*analysis, error) {
+func (s *snapshot) analyze(name string) (*analysis, error) {
 	content, err := s.ReadFile(name)
 	if err != nil {
 		return nil, err
@@ -35,7 +35,7 @@ func (s *Snapshot) analyze(name string) (*analysis, error) {
 }
 
 // analyzeContent analyzes the named file with modified contents.
-func (s *Snapshot) analyzeContent(name string, content []byte) (*analysis, error) {
+func (s *snapshot) analyzeContent(name string, content []byte) (*analysis, error) {
 	m, err := s.LoadContent(name, content)
 	if err != nil {
 		return nil, err
@@ -149,7 +149,7 @@ func nodeLoc(n syntax.Node) location {
 
 // pointLoc returns the location of the token at a position, or of
 // the position itself, found by loading its file.
-func (s *Snapshot) pointLoc(p syntax.Position) location {
+func (s *snapshot) pointLoc(p syntax.Position) location {
 	if !p.IsValid() {
 		return location{}
 	}
@@ -209,7 +209,7 @@ func declOf(m *iface.Module, id *syntax.Ident) decl {
 // origin follows a declaration through loads and re-exports (x = y,
 // where y is loaded or another alias) to the declaration of the
 // value. It returns the identifier and its module.
-func (s *Snapshot) origin(m *iface.Module, id *syntax.Ident) (*iface.Module, *syntax.Ident) {
+func (s *snapshot) origin(m *iface.Module, id *syntax.Ident) (*iface.Module, *syntax.Ident) {
 	for depth := 0; depth < 32; depth++ {
 		d := declOf(m, id)
 		switch stmt := d.stmt.(type) {
@@ -284,7 +284,7 @@ func (a *analysis) bindingDecl(id *syntax.Ident, follow bool) (*iface.Module, *s
 // parameter of a callable, if it was declared by a def statement
 // (of a Starlark or interface file), or of the field of a record or
 // shape whose constructor it is.
-func (s *Snapshot) paramDecl(callee types.Type, name string) location {
+func (s *snapshot) paramDecl(callee types.Type, name string) location {
 	if c, ok := callee.(*types.ClassType); ok {
 		if f, ok := fieldOf(c.InstanceType(), name); ok && f.pos.IsValid() {
 			return s.pointLoc(f.pos)

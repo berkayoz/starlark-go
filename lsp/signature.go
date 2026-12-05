@@ -14,7 +14,7 @@ import (
 	"go.starlark.net/types"
 )
 
-func (s *Server) signatureHelp(ctx context.Context, snap *Snapshot, p *protocol.SignatureHelpParams) (any, error) {
+func (s *server) signatureHelp(ctx context.Context, snap *snapshot, p *protocol.SignatureHelpParams) (any, error) {
 	a, m, err := s.open(snap, p.TextDocument.URI)
 	if err != nil {
 		return nil, nil

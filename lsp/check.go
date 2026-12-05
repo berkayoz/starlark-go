@@ -28,7 +28,7 @@ type CheckOptions struct {
 // It returns the errors, sorted by position, and an error only if
 // something could not be read.
 func Check(paths []string, opts *CheckOptions) ([]iface.Error, error) {
-	sess := NewSession()
+	sess := newSession()
 	if opts != nil && opts.Project != "" {
 		p, err := project.Load(opts.Project)
 		if err != nil {
@@ -36,7 +36,7 @@ func Check(paths []string, opts *CheckOptions) ([]iface.Error, error) {
 		}
 		sess.forced = p
 	}
-	snap := sess.Snapshot()
+	snap := sess.snapshot()
 	if len(paths) == 0 {
 		paths = []string{"."}
 	}

@@ -26,7 +26,7 @@ const maxAutoImports = 100
 
 // A completer computes the completions at a position.
 type completer struct {
-	s          *Server
+	s          *server
 	a          *analysis // the original analysis
 	m          *mapper   // of the original content
 	off        int       // the cursor offset
@@ -36,7 +36,7 @@ type completer struct {
 	incomplete bool
 }
 
-func (s *Server) completion(ctx context.Context, snap *Snapshot, p *protocol.CompletionParams) (any, error) {
+func (s *server) completion(ctx context.Context, snap *snapshot, p *protocol.CompletionParams) (any, error) {
 	a, m, err := s.open(snap, p.TextDocument.URI)
 	if err != nil {
 		return nil, nil
@@ -148,9 +148,12 @@ func (c *completer) complete(ctx context.Context) {
 	// Literal values of the expected type.
 	if e, ok := n.(syntax.Expr); ok {
 		if want := b.expectedOf(e); want != nil {
-			for _, v := range types.LiteralValues(want) {
-				q := syntax.Quote(v, false)
-				c.add(q, protocol.CompletionItemKindEnumMember, typeString(want), "", start, q, "0")
+			if values := types.LiteralValues(want); len(values) > 0 {
+				detail := typeString(want)
+				for _, v := range values {
+					q := syntax.Quote(v, false)
+					c.add(q, protocol.CompletionItemKindEnumMember, detail, "", start, q, "0")
+				}
 			}
 		}
 	}
@@ -346,8 +349,13 @@ func (c *completer) completeLiterals(want types.Type, start int) {
 	if want == nil {
 		return
 	}
-	for _, v := range types.LiteralValues(want) {
-		c.add(v, protocol.CompletionItemKindEnumMember, typeString(want), "", start, v, "0")
+	values := types.LiteralValues(want)
+	if len(values) == 0 {
+		return
+	}
+	detail := typeString(want)
+	for _, v := range values {
+		c.add(v, protocol.CompletionItemKindEnumMember, detail, "", start, v, "0")
 	}
 }
 
@@ -689,7 +697,7 @@ type reachable struct {
 // reachableModules returns the modules that a file of the package may
 // load: the files of the project's packages and of the package's
 // label directories, with the labels by which the file loads them.
-func (s *Server) reachableModules(snap *Snapshot, from string, pkg *project.Package) []reachable {
+func (s *server) reachableModules(snap *snapshot, from string, pkg *project.Package) []reachable {
 	var files []string
 	seen := make(map[string]bool)
 	add := func(name string) {

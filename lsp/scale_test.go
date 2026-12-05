@@ -89,7 +89,7 @@ func TestScale(t *testing.T) {
 		sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
 		median := times[len(times)/2]
 		t.Logf("%s: median %v", what, median)
-		if median > 100*time.Millisecond {
+		if median > 100*time.Millisecond && !raceEnabled {
 			t.Errorf("%s takes %v, want well under 100ms", what, median)
 		}
 	}

@@ -23,7 +23,7 @@ import (
 // a failure it keeps the last good state and reports the command's
 // output.
 type rebuilder struct {
-	s *Server
+	s *server
 
 	mu       sync.Mutex
 	pending  map[string]*rebuildReq // by project file
@@ -40,7 +40,7 @@ type rebuildReq struct {
 	triggers []string
 }
 
-func newRebuilder(s *Server) *rebuilder {
+func newRebuilder(s *server) *rebuilder {
 	r := &rebuilder{s: s, pending: make(map[string]*rebuildReq), errs: make(map[string][]string)}
 	r.runsCond = sync.NewCond(&r.mu)
 	return r
@@ -143,7 +143,7 @@ func (r *rebuilder) run(req *rebuildReq) {
 	r.s.mu.Lock()
 	delete(r.s.loaded, req.proj.Path)
 	r.s.mu.Unlock()
-	r.s.session.Update(Change{Everything: true})
+	r.s.session.Update(change{Everything: true})
 	r.s.loadWorkspace()
 }
 

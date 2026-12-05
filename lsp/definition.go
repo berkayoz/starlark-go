@@ -14,7 +14,7 @@ import (
 
 // protoLoc converts a location (whose positions name its file) to an
 // LSP location.
-func (s *Server) protoLoc(snap *Snapshot, l location) (protocol.Location, bool) {
+func (s *server) protoLoc(snap *snapshot, l location) (protocol.Location, bool) {
 	if !l.valid() {
 		return protocol.Location{}, false
 	}
@@ -27,7 +27,7 @@ func (s *Server) protoLoc(snap *Snapshot, l location) (protocol.Location, bool) 
 	return protocol.Location{URI: pathToURI(name), Range: m.rangeOfLoc(l)}, true
 }
 
-func (s *Server) locations(snap *Snapshot, locs []location) []protocol.Location {
+func (s *server) locations(snap *snapshot, locs []location) []protocol.Location {
 	out := []protocol.Location{}
 	seen := make(map[string]bool)
 	for _, l := range locs {
@@ -42,7 +42,7 @@ func (s *Server) locations(snap *Snapshot, locs []location) []protocol.Location 
 	return out
 }
 
-func (s *Server) definition(ctx context.Context, snap *Snapshot, p *protocol.DefinitionParams) (any, error) {
+func (s *server) definition(ctx context.Context, snap *snapshot, p *protocol.DefinitionParams) (any, error) {
 	a, m, err := s.open(snap, p.TextDocument.URI)
 	if err != nil {
 		return nil, nil
@@ -120,7 +120,7 @@ func (a *analysis) ctorType(e syntax.Expr) types.Type {
 	return t
 }
 
-func (s *Server) typeDefinition(ctx context.Context, snap *Snapshot, p *protocol.TypeDefinitionParams) (any, error) {
+func (s *server) typeDefinition(ctx context.Context, snap *snapshot, p *protocol.TypeDefinitionParams) (any, error) {
 	a, m, err := s.open(snap, p.TextDocument.URI)
 	if err != nil {
 		return nil, nil

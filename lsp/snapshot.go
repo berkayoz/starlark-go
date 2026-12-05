@@ -38,12 +38,12 @@ import (
 	"go.starlark.net/types/iface"
 )
 
-// A Session holds the state shared by the snapshots of a server.
-type Session struct {
+// An lspSession holds the state shared by the snapshots of a server.
+type lspSession struct {
 	cache *iface.Cache
 
-	mu       sync.Mutex
-	snapshot *Snapshot
+	mu  sync.Mutex
+	cur *snapshot
 
 	infoMu sync.Mutex
 	infos  map[*iface.Module]*types.Info
@@ -61,34 +61,34 @@ type Session struct {
 	projects map[[32]byte]*projectResult
 }
 
-// NewSession returns a new session with an empty snapshot.
-func NewSession() *Session {
-	s := &Session{
+// newSession returns a new session with an empty snapshot.
+func newSession() *lspSession {
+	s := &lspSession{
 		cache:    iface.NewCache(),
 		infos:    make(map[*iface.Module]*types.Info),
 		latest:   make(map[string]*iface.Module),
 		projects: make(map[[32]byte]*projectResult),
 	}
-	s.snapshot = &Snapshot{
+	s.cur = &snapshot{
 		session:  s,
-		overlays: make(map[string]*Overlay),
+		overlays: make(map[string]*overlay),
 		disk:     make(map[string]*diskFile),
 		memo:     newMemo(),
 	}
 	return s
 }
 
-// Snapshot returns the current snapshot.
-func (s *Session) Snapshot() *Snapshot {
+// snapshot returns the current snapshot.
+func (s *lspSession) snapshot() *snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.snapshot
+	return s.cur
 }
 
-// A Change describes a change to the state of the session.
-type Change struct {
+// A change describes a change to the state of the session.
+type change struct {
 	// Overlays to set (non-nil) or remove (nil), by file name.
-	Overlays map[string]*Overlay
+	Overlays map[string]*overlay
 	// Files changed on disk (created, changed, or deleted).
 	Disk []string
 	// Folders, if non-nil, replaces the workspace folders.
@@ -99,11 +99,11 @@ type Change struct {
 
 // Update makes a new snapshot by applying the change to the current
 // one, and returns it.
-func (s *Session) Update(c Change) *Snapshot {
+func (s *lspSession) Update(c change) *snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	old := s.snapshot
-	next := &Snapshot{
+	old := s.cur
+	next := &snapshot{
 		session:  s,
 		id:       old.id + 1,
 		overlays: maps.Clone(old.overlays),
@@ -127,14 +127,14 @@ func (s *Session) Update(c Change) *Snapshot {
 	if c.Folders != nil {
 		next.folders = c.Folders
 	}
-	s.snapshot = next
+	s.cur = next
 	return next
 }
 
 // retain drops the cached modules and type information that are not
 // used by the latest version of any file: each file's most recently
 // loaded module, and its dependencies.
-func (s *Session) retain(snap *Snapshot) {
+func (s *lspSession) retain(snap *snapshot) {
 	for _, m := range snap.memo.modules() {
 		s.noteLoaded(m)
 	}
@@ -169,7 +169,7 @@ func (s *Session) retain(snap *Snapshot) {
 }
 
 // noteLoaded records m as the latest module of its file.
-func (s *Session) noteLoaded(m *iface.Module) {
+func (s *lspSession) noteLoaded(m *iface.Module) {
 	if m == nil {
 		return
 	}
@@ -180,7 +180,7 @@ func (s *Session) noteLoaded(m *iface.Module) {
 
 // info returns the type information of a module (nil if it has no
 // type table), computed once per module.
-func (s *Session) info(m *iface.Module) *types.Info {
+func (s *lspSession) info(m *iface.Module) *types.Info {
 	if m == nil || m.Table == nil || m.File == nil || m.IsInterface() {
 		return nil
 	}
@@ -212,8 +212,8 @@ func (s *Session) info(m *iface.Module) *types.Info {
 	return info
 }
 
-// An Overlay is the content of a file open in the editor.
-type Overlay struct {
+// An overlay is the content of a file open in the editor.
+type overlay struct {
 	Content []byte
 	Version int32
 }
@@ -229,11 +229,11 @@ type projectResult struct {
 	err  error
 }
 
-// A Snapshot is an immutable view of the state of the session.
-type Snapshot struct {
-	session  *Session
+// A snapshot is an immutable view of the state of the session.
+type snapshot struct {
+	session  *lspSession
 	id       uint64
-	overlays map[string]*Overlay
+	overlays map[string]*overlay
 	folders  []string
 
 	diskMu sync.Mutex
@@ -283,16 +283,16 @@ func (m *memo) modules() []*iface.Module {
 }
 
 // ID returns the snapshot's sequence number.
-func (s *Snapshot) ID() uint64 { return s.id }
+func (s *snapshot) ID() uint64 { return s.id }
 
 // Folders returns the workspace folders.
-func (s *Snapshot) Folders() []string { return s.folders }
+func (s *snapshot) Folders() []string { return s.folders }
 
 // Overlay returns the overlay of the named file, or nil.
-func (s *Snapshot) Overlay(name string) *Overlay { return s.overlays[name] }
+func (s *snapshot) overlay(name string) *overlay { return s.overlays[name] }
 
 // OpenFiles returns the names of the files open in the editor, sorted.
-func (s *Snapshot) OpenFiles() []string {
+func (s *snapshot) OpenFiles() []string {
 	names := make([]string, 0, len(s.overlays))
 	for name := range s.overlays {
 		names = append(names, name)
@@ -304,7 +304,7 @@ func (s *Snapshot) OpenFiles() []string {
 // ReadFile returns the contents of the named file: its overlay if it
 // is open, or its contents on disk, read once per snapshot (and shared
 // with later snapshots until the file changes).
-func (s *Snapshot) ReadFile(name string) ([]byte, error) {
+func (s *snapshot) ReadFile(name string) ([]byte, error) {
 	if o := s.overlays[name]; o != nil {
 		return o.Content, nil
 	}
@@ -326,7 +326,7 @@ func (s *Snapshot) ReadFile(name string) ([]byte, error) {
 	return f.content, f.err
 }
 
-func (s *Snapshot) exists(name string) bool {
+func (s *snapshot) exists(name string) bool {
 	_, err := s.ReadFile(name)
 	return err == nil
 }
@@ -335,11 +335,11 @@ func (s *Snapshot) exists(name string) bool {
 // found by walking up from its directory, or the default project of
 // its directory if there is none. If the project file is invalid, it
 // returns the default project and the error.
-func (s *Snapshot) Project(name string) (*project.File, error) {
+func (s *snapshot) Project(name string) (*project.File, error) {
 	return s.projectOfDir(filepath.Dir(name))
 }
 
-func (s *Snapshot) projectOfDir(dir string) (*project.File, error) {
+func (s *snapshot) projectOfDir(dir string) (*project.File, error) {
 	s.memo.mu.Lock()
 	l := s.memo.projects[dir]
 	if l == nil {
@@ -372,7 +372,7 @@ func (s *Snapshot) projectOfDir(dir string) (*project.File, error) {
 	return l.file, l.err
 }
 
-func (s *Session) parseProject(name string, data []byte) (*project.File, error) {
+func (s *lspSession) parseProject(name string, data []byte) (*project.File, error) {
 	key := sha256.Sum256(append([]byte(name+"\x00"), data...))
 	s.projMu.Lock()
 	r := s.projects[key]
@@ -388,7 +388,7 @@ func (s *Session) parseProject(name string, data []byte) (*project.File, error) 
 }
 
 // Package returns the package of the named file (never nil).
-func (s *Snapshot) Package(name string) (*project.File, *project.Package) {
+func (s *snapshot) Package(name string) (*project.File, *project.Package) {
 	proj, _ := s.Project(name)
 	if p := proj.PackageOf(name); p != nil {
 		return proj, p
@@ -398,7 +398,7 @@ func (s *Snapshot) Package(name string) (*project.File, *project.Package) {
 }
 
 // Loader returns the snapshot's loader.
-func (s *Snapshot) Loader() *iface.Loader {
+func (s *snapshot) Loader() *iface.Loader {
 	s.memo.mu.Lock()
 	defer s.memo.mu.Unlock()
 	if s.memo.loader == nil {
@@ -420,7 +420,7 @@ func (s *Snapshot) Loader() *iface.Loader {
 }
 
 // env returns the predeclared environment of the named file.
-func (s *Snapshot) env(name string) (*iface.Env, error) {
+func (s *snapshot) env(name string) (*iface.Env, error) {
 	if strings.HasSuffix(name, iface.Ext) {
 		// Interface files load what they need.
 		return nil, nil
@@ -442,7 +442,7 @@ func (s *Snapshot) env(name string) (*iface.Env, error) {
 
 // Load returns the module of the named file, loading it once per
 // snapshot.
-func (s *Snapshot) Load(name string) (*iface.Module, error) {
+func (s *snapshot) Load(name string) (*iface.Module, error) {
 	s.memo.mu.Lock()
 	l := s.memo.loads[name]
 	if l == nil {
@@ -466,7 +466,7 @@ func (s *Snapshot) Load(name string) (*iface.Module, error) {
 // LoadContent returns the module of the named file with the
 // specified contents instead of its own, for example to analyze an
 // edited copy of a file. The result is not memoized.
-func (s *Snapshot) LoadContent(name string, content []byte) (m *iface.Module, err error) {
+func (s *snapshot) LoadContent(name string, content []byte) (m *iface.Module, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			m, err = nil, fmt.Errorf("internal error loading %s: %v", name, r)

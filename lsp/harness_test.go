@@ -63,7 +63,7 @@ func parseArchive(data string) *archive {
 type client struct {
 	t      testing.TB
 	conn   *jsonrpc2.Conn
-	server *Server
+	server *server
 	root   string
 	utf8   bool
 
@@ -108,7 +108,7 @@ func newClient(t testing.TB, root string, opts clientOptions) *client {
 			sopts.Log = os.Stderr
 		}
 	}
-	server := NewServer(jsonrpc2.NewConn(c2sR, s2cW), sopts)
+	server := newServer(jsonrpc2.NewConn(c2sR, s2cW), sopts)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
