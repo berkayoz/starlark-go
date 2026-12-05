@@ -114,8 +114,9 @@ type Rebuild struct {
 	// Cwd is the command's working directory; by default, the
 	// directory of the project file.
 	Cwd string `json:"cwd,omitempty"`
-	// Watch are glob patterns, relative to the directory of the
-	// project file, of the files whose changes trigger the command.
+	// Watch are glob patterns of the files whose changes trigger the
+	// command: relative to the directory of the project file (they
+	// may begin with "../" segments), or absolute.
 	Watch []string `json:"watch,omitempty"`
 }
 
@@ -270,7 +271,7 @@ func (f *File) init() error {
 		}
 		r.Cwd = abs(r.Cwd)
 		for _, g := range r.Watch {
-			if !validGlob(g) {
+			if !validWatchGlob(g) {
 				return fmt.Errorf("rebuild: invalid glob %q", g)
 			}
 		}
@@ -586,23 +587,118 @@ func validGlob(g string) bool {
 	return true
 }
 
+// isAbsGlob reports whether a watch glob is an absolute path.
+func isAbsGlob(g string) bool {
+	return strings.HasPrefix(g, "/") || filepath.IsAbs(filepath.FromSlash(g))
+}
+
+// splitParents returns the number of leading ".." segments of a
+// slash-separated path, and the rest.
+func splitParents(p string) (int, string) {
+	n := 0
+	for p == ".." || strings.HasPrefix(p, "../") {
+		n++
+		p = strings.TrimPrefix(strings.TrimPrefix(p, ".."), "/")
+	}
+	return n, p
+}
+
+// validWatchGlob reports whether g is a valid watch glob: a glob
+// relative to the project directory, which may begin with "../"
+// segments, or an absolute one. Other segments may not be "." or "..".
+func validWatchGlob(g string) bool {
+	rest := g
+	if isAbsGlob(g) {
+		rest = strings.TrimLeft(filepath.ToSlash(g), "/")
+		if vol := filepath.VolumeName(filepath.FromSlash(g)); vol != "" {
+			rest = strings.TrimLeft(strings.TrimPrefix(filepath.ToSlash(g), filepath.ToSlash(vol)), "/")
+		}
+	} else {
+		_, rest = splitParents(g)
+	}
+	if rest == "" || !validGlob(rest) {
+		return false
+	}
+	for _, seg := range strings.Split(rest, "/") {
+		if seg == "." || seg == ".." || seg == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // MatchWatch reports whether the named file (absolute) matches one of
-// the rebuild command's watch patterns.
+// the rebuild command's watch patterns. A relative pattern is matched
+// against the file's name relative to the project directory, which
+// begins with as many "../" segments as the pattern does; an absolute
+// pattern, against its absolute name.
 func (f *File) MatchWatch(name string) bool {
 	if f.Rebuild == nil {
 		return false
 	}
 	rel, err := filepath.Rel(f.Dir, name)
-	if err != nil || strings.HasPrefix(rel, "..") {
-		return false
+	if err != nil || filepath.IsAbs(rel) {
+		rel = ""
 	}
-	rel = filepath.ToSlash(rel)
+	relUp, relRest := splitParents(filepath.ToSlash(rel))
+	abs := filepath.ToSlash(name)
 	for _, g := range f.Rebuild.Watch {
-		if Match(g, rel) {
+		if isAbsGlob(g) {
+			if Match(filepath.ToSlash(g), abs) {
+				return true
+			}
+			continue
+		}
+		if rel == "" {
+			continue
+		}
+		up, rest := splitParents(g)
+		if up == relUp && Match(rest, relRest) {
 			return true
 		}
 	}
 	return false
+}
+
+// A WatchPattern is a watch glob of the rebuild command, split into an
+// absolute base directory and a glob relative to it, for clients that
+// watch files by relative patterns (such as LSP's RelativePattern).
+type WatchPattern struct {
+	Base    string // an absolute directory
+	Pattern string // a slash-separated glob, relative to Base
+}
+
+// WatchPatterns returns the rebuild command's watch globs, each split
+// into its leading directory segments without glob characters, made
+// absolute (resolving "../" segments against the project directory),
+// and the rest of the glob. So "../dep/schema/**" becomes the base
+// directory dep/schema, beside the project directory, and the glob
+// "**".
+func (f *File) WatchPatterns() []WatchPattern {
+	if f.Rebuild == nil {
+		return nil
+	}
+	var out []WatchPattern
+	for _, g := range f.Rebuild.Watch {
+		g = filepath.ToSlash(g)
+		segs := strings.Split(g, "/")
+		i := 0
+		for i < len(segs)-1 && !strings.ContainsAny(segs[i], "*?[{") {
+			i++
+		}
+		prefix := strings.Join(segs[:i], "/")
+		var base string
+		if isAbsGlob(g) {
+			if prefix == "" {
+				prefix = "/"
+			}
+			base = filepath.Clean(filepath.FromSlash(prefix))
+		} else {
+			base = filepath.Clean(filepath.Join(f.Dir, filepath.FromSlash(prefix)))
+		}
+		out = append(out, WatchPattern{Base: base, Pattern: strings.Join(segs[i:], "/")})
+	}
+	return out
 }
 
 // Files returns the files of the project's packages (see

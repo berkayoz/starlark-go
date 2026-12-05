@@ -246,8 +246,15 @@ itself and the interface files:
   directly, not by a shell.
 - `cwd`: the working directory. It defaults to the directory of the
   project file.
-- `watch`: globs, relative to the directory of the project file, of
-  the files whose changes trigger the command.
+- `watch`: globs of the files whose changes trigger the command.
+  A glob is relative to the directory of the project file, and may
+  begin with `../` segments to name files outside it, such as the
+  schema files of a sibling dependency (`"../dep/**/*.star"`), as
+  tsconfig's `include` accepts `../shared/**`; or it is an absolute
+  path, as pyright's `extraPaths` are. A file matches a relative glob
+  by its name relative to the project directory, and an absolute one
+  by its absolute name. (`File.WatchPatterns` splits each glob into an
+  absolute base directory and the rest.)
 
 When the client reports a change to a watched file
 (`workspace/didChangeWatchedFiles`), the server does the following:
@@ -576,7 +583,9 @@ The server:
 - **Watched files.** Registers `workspace/didChangeWatchedFiles`
   dynamically, when the client supports it, for:
   - `**/starlark-project.json`, `**/*.stari` and `**/*.star`;
-  - the rebuild command's watch globs;
+  - the rebuild command's watch globs, each as the directory of its
+    leading segments without glob characters (resolving `../`) and the
+    rest, as a relative pattern where the client supports them;
   - the label directories and environment directories outside the
     workspace, as relative patterns where the client supports them.
 

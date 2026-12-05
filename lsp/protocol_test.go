@@ -106,7 +106,7 @@ func TestProgressAndWatchers(t *testing.T) {
 	envDir := tempDir(t) // outside the workspace
 	writeFiles(t, dir, []archiveFile{
 		{"starlark-project.json", fmt.Sprintf(`{"version": 1, "packages": [{"root": ".", "predeclared": [{"files": "**/*.star", "interface": %q}]}],
-			"rebuild": {"command": ["true"], "watch": ["schema/**"]}}`, filepath.Join(envDir, "env.stari"))},
+			"rebuild": {"command": ["true"], "watch": ["schema/**", "../shared/*.yaml"]}}`, filepath.Join(envDir, "env.stari"))},
 		{"a.star", "x = 1\n"},
 		{"b.star", "y = 2\n"},
 	})
@@ -133,7 +133,10 @@ func TestProgressAndWatchers(t *testing.T) {
 		t.Fatalf("registered %s", reg.Method)
 	}
 	data, _ := json.Marshal(reg.RegisterOptions)
-	for _, want := range []string{"starlark-project.json", "**/*.stari", "**/*.star", "schema/**", string(pathToURI(envDir))} {
+	for _, want := range []string{"starlark-project.json", "**/*.stari", "**/*.star",
+		string(pathToURI(filepath.Join(dir, "schema"))) + `","pattern":"**"`,
+		string(pathToURI(filepath.Join(filepath.Dir(dir), "shared"))) + `","pattern":"*.yaml"`,
+		string(pathToURI(envDir))} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("watchers %s do not include %q", data, want)
 		}

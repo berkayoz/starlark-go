@@ -103,7 +103,7 @@
       "properties": {
         "command": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "The program and its arguments."},
         "cwd": {"type": "string", "description": "The working directory; by default, the directory of the project file."},
-        "watch": {"type": "array", "items": {"$ref": "#/$defs/glob"}, "description": "Globs, relative to the directory of the project file, of the files whose changes trigger the command."}
+        "watch": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Globs of the files whose changes trigger the command: relative to the directory of the project file (they may begin with ../ segments), or absolute paths."}
       }
     }
   }

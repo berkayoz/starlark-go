@@ -692,10 +692,8 @@ func (s *server) registerWatchers(snap *snapshot, projs []*project.File) {
 	var rels []rel
 	dirs := make(map[string]bool)
 	for _, p := range projs {
-		if r := p.Rebuild; r != nil {
-			for _, g := range r.Watch {
-				rels = append(rels, rel{p.Dir, g})
-			}
+		for _, w := range p.WatchPatterns() {
+			rels = append(rels, rel{w.Base, w.Pattern})
 		}
 		// Directories outside the workspace that hold interface
 		// files, such as label directories and environments.

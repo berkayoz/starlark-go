@@ -301,3 +301,44 @@ func TestRepoDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestWatchOutside(t *testing.T) {
+	f, err := Parse("/w/p/starlark-project.json", []byte(`{"version": 1, "packages": [{"root": ".", "labels": {"@dep": "../dep"}}],
+		"rebuild": {"command": ["x"], "watch": ["schema/*.star", "../dep/**/*.yaml", "../../top.txt", "/abs/cfg/*.json"]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name string
+		want bool
+	}{
+		{"/w/p/schema/a.star", true},
+		{"/w/p/other/a.star", false},
+		{"/w/dep/x/s.yaml", true},
+		{"/w/dep/s.yaml", true},
+		{"/w/dep/s.star", false},
+		{"/w/p/dep/s.yaml", false}, // not "../dep"
+		{"/top.txt", true},
+		{"/w/top.txt", false},
+		{"/abs/cfg/a.json", true},
+		{"/abs/cfg/sub/a.json", false},
+	} {
+		if got := f.MatchWatch(test.name); got != test.want {
+			t.Errorf("MatchWatch(%s) = %t, want %t", test.name, got, test.want)
+		}
+	}
+	var got []string
+	for _, w := range f.WatchPatterns() {
+		got = append(got, filepath.ToSlash(w.Base)+" "+w.Pattern)
+	}
+	want := []string{"/w/p/schema *.star", "/w/dep **/*.yaml", "/ top.txt", "/abs/cfg *.json"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("WatchPatterns = %q, want %q", got, want)
+	}
+	for _, bad := range []string{"../", "a/../b", "../x/./y", ""} {
+		_, err := Parse("/w/p/starlark-project.json", []byte(`{"version": 1, "packages": [{"root": "."}], "rebuild": {"command": ["x"], "watch": ["`+bad+`"]}}`))
+		if err == nil || !strings.Contains(err.Error(), "invalid glob") {
+			t.Errorf("watch %q: got %v", bad, err)
+		}
+	}
+}
