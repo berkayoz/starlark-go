@@ -42,7 +42,7 @@ class C(Undefined): ### `undefined: Undefined`
 ---
 class C(total=False):
     x: int
-class D(TypedDict, foo=1): ... ### `unexpected keyword 'foo' \(want total\)`
+class D(TypedDict, foo=1): ... ### `unexpected keyword 'foo' \(want total, extra_items, or closed\)`
 ---
 class C(TypedDict, total=1): ### `the value of total must be True or False`
     x: int
@@ -161,3 +161,45 @@ class C:
     @staticmethod
     def m() -> int: ...
     def m(self) -> int: ... ### `duplicate field 'm' in class 'C'`
+---
+class C:
+    def __getattr__(self) -> int: ... ### `__getattr__ must have the parameters \(self, name: str\)`
+---
+class C:
+    def __getattr__(self, name: int) -> int: ... ### `__getattr__ must have the parameters`
+---
+class C:
+    def __setattr__(self, name: str, value: int) -> None: ... ### `__setattr__ must follow __getattr__ in class 'C'`
+---
+class C:
+    def __getattr__(self, name: str) -> int: ...
+    def __setattr__(self, name: str) -> None: ... ### `__setattr__ must have the parameters \(self, name: str, value: T\)`
+---
+class C(TypedDict, extra_items=int, closed=True): ### `TypedDict 'C' cannot have both extra_items and closed`
+    x: int
+---
+class C(TypedDict, closed=1): ### `the value of closed must be True or False`
+    x: int
+---
+class C(TypedDict, extra_items=int):
+    x: int
+class D(C, extra_items=str): ### `the extra items of TypedDict 'D' must have the type of those of its base, int`
+    y: int
+---
+class C(TypedDict, closed=True):
+    x: int
+class D(C, closed=False): ### `TypedDict 'D' cannot reopen its base`
+    y: int
+---
+# Extra items, and closed shapes.
+class C(TypedDict, total=False, extra_items=int | None):
+    x: str
+class D(C):
+    y: int
+class E(TypedDict, closed=True):
+    x: str
+F = TypedDict("F", {"a-b": int}, extra_items=str)
+class R:
+    x: int
+    def __getattr__(self, name: str) -> Any: ...
+    def __setattr__(self, name: str, value: int | str) -> None: ...

@@ -187,6 +187,29 @@ their assignment types, mandatory if required, and whose result is the record. S
 required field is an error ("'Probe()' missing 1 required argument:
 name"). An explicit constructor signature may replace the derived one.
 
+A record may also be *open*: besides its declared fields, it has any
+other field, of an *extra read type* and an optional *extra assignment
+type* (`Record.SetExtraFields(read, assign)`). This describes host
+objects that keep the fields they don't know, such as objects whose
+schema preserves unknown fields. Then:
+
+- `x.known` has the known field's type, and the methods of supertypes
+  (such as `Mapping.get`) are found as usual;
+- `x.other`, and `x["other"]` if the record is indexable, has the
+  extra read type instead of being an error;
+- `x.other = v` accepts the extra assignment type, and is an error
+  ("is read-only") if there is none;
+- the derived constructor accepts `**kwargs` of the extra assignment
+  type.
+
+Completion and spelling suggestions still use only the declared
+fields. Extra fields are inherited from record supertypes. In Python
+stubs, `def __getattr__(self, name: str) -> T` and
+`def __setattr__(self, name: str, value: U) -> None` declare the same,
+and pyright and mypy honour both; interface files use that form (see
+below). The record's dict-shape companion should then have extra items
+too (see Dict shapes).
+
 The class value may also have members of its own, *class fields*,
 such as a static method that returns the constructor of a nested
 type: `Endpoint = Garden.type("spec.beds[]")`. A call of a class field
@@ -244,6 +267,32 @@ required flag, and a doc string. Keys need not be identifiers.
 
 A dict shape's name is callable, taking its identifier keys as
 keyword-only arguments, and returning the shape.
+
+A dict shape may declare the type of the values of keys it doesn't
+declare, as PEP 728 (accepted for Python 3.15) does with
+`TypedDict(..., extra_items=T)`, or that it has no other keys, with
+`closed=True` (`DictShape.SetExtraItems(T)`, with `Never` for closed;
+`ExtraItems` and `Closed` report them). By default, a shape is open:
+a dict of the shape may have other keys of unknown types, but a dict
+literal may not. With extra items of type `E`:
+
+- a dict literal (or comprehension) may have other keys, whose values
+  are checked against `E`; `d["other"]` has type `E`, and
+  `d["other"] = v` accepts `E`; the shape's constructor accepts
+  `**kwargs` of type `E`; and the values of non-constant keys, and
+  the dict methods, include `E`;
+- a shape `B` is assignable to `A` (with extra items `E`) only if each
+  key of `B` that `A` doesn't declare is not required and has type
+  `E`, and the extra items of `B` have type `E` (an open `B` has extra
+  items of type `object`); a key of `A` that `B` lacks may be one of
+  `B`'s extra items, if it is not required and has their type;
+- a closed shape, or one with extra items, is assignable to
+  `Mapping[str, V]` for `V` the union of its value types and `E`;
+- dynamic checks accept a dict whose other keys have values of type `E`.
+
+A closed shape has no other keys: a dict literal with another key, or
+`d["other"]`, is an error, and only a closed shape is assignable to a
+closed shape.
 
 ## Path types
 
@@ -353,6 +402,19 @@ class Probe(Mapping[str, Any]):
   literal type, with optionally a matching `@overload` of
   `__setitem__`, as Python type checkers model key-specific index
   types. Without `__setitem__`, the field is read-only.
+- `def __getattr__(self, name: str) -> T: ...` declares that the record
+  has extra fields of read type `T`, and an optional following
+  `def __setattr__(self, name: str, value: U) -> None: ...`, that they
+  accept `U` (see Records above). Without `__setattr__`, extra fields
+  are read-only.
+
+  ```python
+  class Note(Mapping[str, Any]):
+      text: Required[str]
+
+      def __getattr__(self, name: str) -> Any: ...
+      def __setattr__(self, name: str, value: Any) -> None: ...
+  ```
 - Any other `def` is a method, documented by its docstring. Its first
   parameter, `self`, has no annotation.
 - The constructor is derived from the fields (see Records above);
@@ -397,6 +459,21 @@ Weird = TypedDict("Weird", {"a-b": int, "c.d": str}, total=False)
 Keys are required unless `total=False`; `Required[T]` and
 `NotRequired[T]` override this for a key. A dict shape inherits the
 keys of its bases, and may not redeclare them.
+
+The keywords `extra_items=T` and `closed=True` (PEP 728) declare the
+extra items of a shape, in both the class and the functional form. A
+shape inherits the extra items of its bases; it may not change their
+type, nor reopen a closed base with `closed=False`.
+
+```python
+class NoteDict(TypedDict, total=False, extra_items=str | int):
+    text: Required[str]
+
+class StrictDict(TypedDict, closed=True):
+    name: str
+
+Labels = TypedDict("Labels", {"app.name": str}, total=False, extra_items=str)
+```
 
 ### Docstrings
 
@@ -679,8 +756,9 @@ implementation (see `starlark/builtin_signatures.go`).
   (`types.RecordField`), `AddClassField` (a member of the class value,
   such as a static method; see `Record.ClassFields` and
   `Record.ClassFieldByName`), `SetConstructor`, `SetDictShape`, and
-  `AddKey` (`types.ShapeKey`), so that records may refer to each
-  other in cycles. Their first use freezes them. Each is also a type
+  `AddKey` (`types.ShapeKey`), `Record.SetExtraFields` and
+  `DictShape.SetExtraItems` (see above), so that records may refer to
+  each other in cycles. Their first use freezes them. Each is also a type
   constructor (its `Apply` gives the type itself, or a path type), and
   its `Class()` is the type of the value of its name (a
   `types.ClassType`, which implements `HasFields`, `HasFieldNames`,

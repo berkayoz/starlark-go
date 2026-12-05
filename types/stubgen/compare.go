@@ -238,6 +238,12 @@ func (c *comparer) compareRecord(path string, g, l *types.Record) {
 	}
 	c.compareCallable(path+".__init__", g.ConstructorType(), l.ConstructorType(), g.ExplicitConstructor() != nil)
 
+	// Extra fields.
+	gr, ga := g.ExtraFields()
+	lr, la := l.ExtraFields()
+	c.compareOptional(path+".__getattr__", "extra fields of type", gr, lr)
+	c.compareOptional(path+".__setattr__", "extra fields accepting type", ga, la)
+
 	// Class fields (static methods).
 	gnames, lnames = fieldNames(g.ClassFields()), fieldNames(l.ClassFields())
 	if !slices.Equal(gnames, lnames) {
@@ -262,6 +268,20 @@ func (c *comparer) compareRecord(path string, g, l *types.Record) {
 		c.compareCallable(fpath, gc, lc, false)
 		c.compareDoc(fpath, gdoc, stripArgs(types.DocOf(lc), gc))
 		c.compareParamDocs(fpath, gc, lc)
+	}
+}
+
+// compareOptional is like compareTypes, for types that may be nil
+// (not declared).
+func (c *comparer) compareOptional(path, what string, goType, loaded types.Type) {
+	switch {
+	case goType == nil && loaded == nil:
+	case goType == nil:
+		c.diff(path, "has no %s in Go, but %s in the interface file", what, loaded)
+	case loaded == nil:
+		c.diff(path, "has %s %s in Go, but none in the interface file", what, goType)
+	default:
+		c.compareTypes(path, what, goType, loaded)
 	}
 }
 
@@ -295,6 +315,7 @@ func (c *comparer) compareShape(path string, g, l *types.DictShape) {
 	if gk, lk := g.KeyNames(), l.KeyNames(); !slices.Equal(gk, lk) {
 		c.diff(path, "has keys %v in Go, but %v in the interface file", gk, lk)
 	}
+	c.compareOptional(path, "extra items of type", g.ExtraItems(), l.ExtraItems())
 	for _, gk := range g.Keys() {
 		kpath := path + "[" + syntax.Quote(gk.Name, false) + "]"
 		lk := l.Key(gk.Name)
@@ -388,6 +409,9 @@ func canon(t types.Type) string {
 			keys = append(keys, syntax.Quote(k.Name, false)+req+": "+canon(k.Type))
 		}
 		sort.Strings(keys)
+		if e := t.ExtraItems(); e != nil {
+			keys = append(keys, "...: "+canon(e))
+		}
 		return "shape {" + strings.Join(keys, ", ") + "}"
 	case *types.UnionType:
 		elems := canons(types.Unfold(t))

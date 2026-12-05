@@ -146,7 +146,8 @@ func isUniversal(id *syntax.Ident, name string) bool {
 func (tg *tagger) isShapeClass(class *syntax.ClassStmt, visiting map[*resolve.Binding]bool) bool {
 	for _, base := range class.Bases {
 		if kw, ok := base.(*syntax.BinaryExpr); ok && kw.Op == syntax.EQ {
-			if kw.X.(*syntax.Ident).Name == "total" {
+			switch kw.X.(*syntax.Ident).Name {
+			case "total", "extra_items", "closed":
 				return true
 			}
 			continue
@@ -405,6 +406,7 @@ func (tg *tagger) recordClass(class *syntax.ClassStmt, r *Record) {
 	var (
 		classFields []*RecordField // static and class methods
 		classByName = make(map[string]bool)
+		extra       extraFields // from __getattr__ and __setattr__
 	)
 	add := func(pos syntax.Position, f *RecordField) {
 		if byName[f.Name] != nil || classByName[f.Name] {
@@ -544,6 +546,10 @@ func (tg *tagger) recordClass(class *syntax.ClassStmt, r *Record) {
 				delete(getters, key.Value())
 
 			default:
+				if name == "__getattr__" || name == "__setattr__" {
+					tg.extraFieldMethod(member, c, r, &extra)
+					continue
+				}
 				if name == "__init__" {
 					ctor := c.WithResultType(r)
 					r.SetConstructor(Document(ctor, CallableDoc{
@@ -569,6 +575,67 @@ func (tg *tagger) recordClass(class *syntax.ClassStmt, r *Record) {
 	}
 	for _, f := range classFields {
 		r.AddClassField(*f)
+	}
+	if extra.read != nil {
+		r.SetExtraFields(extra.read, extra.assign)
+	}
+}
+
+// extraFields holds the types declared by the __getattr__ and
+// __setattr__ methods of a record class.
+type extraFields struct {
+	read, assign Type
+	getattr      bool
+	setattr      bool
+}
+
+// extraFieldMethod tags a __getattr__ or __setattr__ method of a
+// record class, which declare the types of the fields the class does
+// not declare (see [Record.SetExtraFields]), as in Python stubs:
+//
+//	def __getattr__(self, name: str) -> T: ...
+//	def __setattr__(self, name: str, value: U) -> None: ...
+func (tg *tagger) extraFieldMethod(def *syntax.DefStmt, c CallableType, r *Record, extra *extraFields) {
+	name := def.Name.Name
+	if len(def.Decorators) > 0 {
+		tg.errorf(def.Decorators[0].At, "%s may not have decorators", name)
+		return
+	}
+	nparams := 1
+	if name == "__setattr__" {
+		nparams = 2
+	}
+	if c.NumNonResidualParams() != nparams || c.VarargsType() != nil || c.KwargsType() != nil ||
+		!AssignableFrom(c.ParamType(0), Str, nil) {
+		want := "(self, name: str)"
+		if nparams == 2 {
+			want = "(self, name: str, value: T)"
+		}
+		tg.errorf(def.Lparen, "%s must have the parameters %s", name, want)
+		return
+	}
+	switch name {
+	case "__getattr__":
+		if extra.getattr {
+			tg.errorf(def.Name.NamePos, "duplicate __getattr__ in class '%s'", r.Name())
+			return
+		}
+		extra.getattr = true
+		extra.read = Any
+		if def.ResultType != nil {
+			extra.read = c.ResultType()
+		}
+	case "__setattr__":
+		if !extra.getattr {
+			tg.errorf(def.Name.NamePos, "__setattr__ must follow __getattr__ in class '%s'", r.Name())
+			return
+		}
+		if extra.setattr {
+			tg.errorf(def.Name.NamePos, "duplicate __setattr__ in class '%s'", r.Name())
+			return
+		}
+		extra.setattr = true
+		extra.assign = c.ParamType(1)
 	}
 }
 
@@ -598,10 +665,11 @@ func (tg *tagger) shapeClass(class *syntax.ClassStmt, s *DictShape) {
 	s.SetDoc(doc)
 
 	total := true
+	var opts shapeOptions
 	inherited := make(map[string]bool)
 	for _, base := range class.Bases {
 		if kw, ok := base.(*syntax.BinaryExpr); ok && kw.Op == syntax.EQ {
-			total = tg.totalKeyword(kw, total)
+			total = tg.shapeKeyword(kw, total, &opts)
 			continue
 		}
 		if id, ok := base.(*syntax.Ident); ok && isUniversal(id, "TypedDict") {
@@ -634,7 +702,11 @@ func (tg *tagger) shapeClass(class *syntax.ClassStmt, s *DictShape) {
 				s.AddKey(*k)
 			}
 		}
+		if e := super.ExtraItems(); e != nil && opts.inherited == nil {
+			opts.inherited = e
+		}
 	}
+	tg.setExtraItems(s, &opts)
 
 	seen := make(map[string]bool)
 	for i, member := range body {
@@ -660,19 +732,72 @@ func (tg *tagger) shapeClass(class *syntax.ClassStmt, s *DictShape) {
 	}
 }
 
-// totalKeyword returns the value of the keyword argument total=True
-// or total=False, or reports an error and returns dflt.
-func (tg *tagger) totalKeyword(kw *syntax.BinaryExpr, dflt bool) bool {
+// shapeOptions holds the keyword arguments extra_items and closed of
+// a TypedDict class or call (PEP 728), and the extra items inherited
+// from its bases.
+type shapeOptions struct {
+	extra     Type // from extra_items=T
+	closed    bool // closed=True
+	closedSet bool
+	pos       syntax.Position // of extra_items or closed
+	inherited Type
+}
+
+// shapeKeyword handles a keyword argument of a TypedDict class or
+// call: total=True or total=False, whose value it returns (or dflt),
+// and extra_items=T and closed=True or closed=False (PEP 728), which
+// it records in opts.
+func (tg *tagger) shapeKeyword(kw *syntax.BinaryExpr, dflt bool, opts *shapeOptions) bool {
 	name := kw.X.(*syntax.Ident)
-	if name.Name != "total" {
-		tg.errorf(name.NamePos, "unexpected keyword '%s' (want total)", name.Name)
-		return dflt
+	boolValue := func() (bool, bool) {
+		if v, ok := kw.Y.(*syntax.Ident); ok && (isUniversal(v, "True") || isUniversal(v, "False")) {
+			return v.Name == "True", true
+		}
+		tg.errorf(syntax.Start(kw.Y), "the value of %s must be True or False", name.Name)
+		return false, false
 	}
-	if v, ok := kw.Y.(*syntax.Ident); ok && (isUniversal(v, "True") || isUniversal(v, "False")) {
-		return v.Name == "True"
+	switch name.Name {
+	case "total":
+		if v, ok := boolValue(); ok {
+			return v
+		}
+	case "extra_items":
+		opts.extra, opts.pos = tg.typ(kw.Y), name.NamePos
+	case "closed":
+		if v, ok := boolValue(); ok {
+			opts.closed, opts.closedSet, opts.pos = v, true, name.NamePos
+		}
+	default:
+		tg.errorf(name.NamePos, "unexpected keyword '%s' (want total, extra_items, or closed)", name.Name)
 	}
-	tg.errorf(syntax.Start(kw.Y), "the value of total must be True or False")
 	return dflt
+}
+
+// setExtraItems sets the extra items of a dict shape from its options.
+func (tg *tagger) setExtraItems(s *DictShape, opts *shapeOptions) {
+	extra := opts.extra
+	switch {
+	case opts.extra != nil && opts.closedSet:
+		tg.errorf(opts.pos, "TypedDict '%s' cannot have both extra_items and closed", s.Name())
+		return
+	case opts.closed:
+		extra = Never
+	case opts.closedSet: // closed=False
+		extra = nil
+		if opts.inherited != nil {
+			tg.errorf(opts.pos, "TypedDict '%s' cannot reopen its base, which has extra items", s.Name())
+			return
+		}
+	case extra == nil:
+		extra = opts.inherited
+	}
+	if opts.inherited != nil && extra != nil && extra != opts.inherited {
+		tg.errorf(opts.pos, "the extra items of TypedDict '%s' must have the type of those of its base, %s", s.Name(), opts.inherited)
+		return
+	}
+	if extra != nil {
+		s.SetExtraItems(extra)
+	}
 }
 
 // typedDictCall tags the functional form of a dict shape:
@@ -684,6 +809,7 @@ func (tg *tagger) typedDictCall(assign *syntax.AssignStmt, s *DictShape) {
 	s.SetDoc(tg.docAfter[assign])
 	var (
 		total   = true
+		opts    shapeOptions
 		fields  *syntax.DictExpr
 		nameArg bool
 		bad     bool
@@ -692,7 +818,7 @@ func (tg *tagger) typedDictCall(assign *syntax.AssignStmt, s *DictShape) {
 		switch arg := arg.(type) {
 		case *syntax.BinaryExpr:
 			if arg.Op == syntax.EQ {
-				total = tg.totalKeyword(arg, total)
+				total = tg.shapeKeyword(arg, total, &opts)
 				continue
 			}
 		case *syntax.Literal:
@@ -737,6 +863,7 @@ func (tg *tagger) typedDictCall(assign *syntax.AssignStmt, s *DictShape) {
 			Pos:      lit.TokenPos,
 		})
 	}
+	tg.setExtraItems(s, &opts)
 }
 
 // aliasAssign tags an alias in an interface file, x = y, which gives

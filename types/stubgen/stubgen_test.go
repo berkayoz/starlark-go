@@ -39,6 +39,10 @@ var (
 	nodeT      = types.NewRecord("Node")
 	itemT      = types.NewRecord("Item")
 	weirdT     = types.NewDictShape("Weird")
+	openT      = types.NewRecord("Open")
+	openDictT  = types.NewDictShape("OpenDict")
+	closedT    = types.NewDictShape("ClosedDict")
+	labelsDict = types.NewDictShape("LabelsDict")
 	kindT      = types.Literals("http", "tcp", "exec")
 	colorT     = func() types.Type {
 		var values []string
@@ -105,6 +109,15 @@ func init() {
 		SetConstructor(types.Document(
 			types.NewCallable([]string{"name", "tags"}, []types.Type{types.Str, types.Collection(types.Str)}, 0, 1, []bool{true, false}, nil, nil, itemT),
 			types.CallableDoc{Doc: "Creates an item.", ParamDocs: map[string]string{"name": "The name."}}))
+	openT.SetDoc("Open accepts any other field.").
+		AddField(types.RecordField{Name: "name", Type: types.Str, Required: true}).
+		SetExtraFields(types.Any, types.Union(types.Str, types.Int))
+	openDictT.AddKey(types.ShapeKey{Name: "name", Type: types.Str, Required: true}).
+		SetExtraItems(types.Any)
+	closedT.AddKey(types.ShapeKey{Name: "name", Type: types.Str}).
+		SetExtraItems(types.Never)
+	labelsDict.AddKey(types.ShapeKey{Name: "app.name", Type: types.Str}).
+		SetExtraItems(types.Str)
 	weirdT.SetDoc("Weird has keys that are not identifiers.").
 		AddKey(types.ShapeKey{Name: "a-b", Type: types.Int}).
 		AddKey(types.ShapeKey{Name: "c.d", Type: types.Str, Required: true})
@@ -148,6 +161,10 @@ var (
 			stubgen.TypeEntry("Node", nodeT),
 			stubgen.TypeEntry("Item", itemT),
 			stubgen.TypeEntry("Weird", weirdT),
+			stubgen.TypeEntry("Open", openT),
+			stubgen.TypeEntry("OpenDict", openDictT),
+			stubgen.TypeEntry("ClosedDict", closedT),
+			stubgen.TypeEntry("LabelsDict", labelsDict),
 			stubgen.TypeEntry("Meta", metaT), // a re-export
 			stubgen.ValueEntry("make_probe", types.Document(
 				types.NewCallable([]string{"src", "kind", "probe", "strict"},
@@ -258,6 +275,25 @@ func TestCompare(t *testing.T) {
 		`HTTPGetAction.port: is not read-only in Go, but in the interface file`,
 		`HTTPGetAction.__init__: has signature (*, path: str, port: [int | None]) -> HTTPGetAction in Go, but (*, path: [str], host: [str]) -> HTTPGetAction in the interface file`,
 		`HTTPGetAction: has static methods [] in Go, but [of] in the interface file`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("Compare:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	// Extra fields and extra items.
+	open2 := types.NewRecord("Open").SetDoc("Open accepts any other field.").
+		AddField(types.RecordField{Name: "name", Type: types.Str, Required: true}).
+		SetExtraFields(types.Any, nil)
+	openDict2 := types.NewDictShape("OpenDict").
+		AddKey(types.ShapeKey{Name: "name", Type: types.Str, Required: true})
+	got = nil
+	for _, d := range append(stubgen.Compare(openT, open2), stubgen.Compare(openDictT, openDict2)...) {
+		got = append(got, d.String())
+	}
+	want = []string{
+		`Open.__init__: has signature (*, name: str, **kwargs: int | str) -> Open in Go, but (*, name: str) -> Open in the interface file`,
+		`Open.__setattr__: has extra fields accepting type int | str in Go, but none in the interface file`,
+		`OpenDict: has extra items of type Any in Go, but none in the interface file`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("Compare:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

@@ -464,7 +464,14 @@ func describeConstructor(p *types.Printer, md *markdown, name string, ctor types
 		md.text(fmt.Sprintf("%d fields", len(tt.Fields())))
 		return
 	case *types.DictShape:
-		md.code("class " + tt.Name() + "(TypedDict)")
+		head := "class " + tt.Name() + "(TypedDict"
+		switch e := tt.ExtraItems(); {
+		case e == types.Never:
+			head += ", closed=True"
+		case e != nil:
+			head += ", extra_items=" + p.String(e)
+		}
+		md.code(head + ")")
 		md.text(docText(tt.Doc()))
 		return
 	}

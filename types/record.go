@@ -94,7 +94,11 @@ type Record struct {
 	own    []*RecordField
 	static []*RecordField // members of the class value
 	init   CallableType
-	shape  *DictShape
+
+	// extraRead and extraAssign are the read and assignment types
+	// of the fields not declared (see SetExtraFields), or nil.
+	extraRead, extraAssign Type
+	shape                  *DictShape
 
 	class  *ClassType
 	frozen atomic.Bool
@@ -114,6 +118,8 @@ type recordDerived struct {
 	classFields []*RecordField // own class fields, then inherited ones
 	classByName map[string]*RecordField
 	classNames  []string // names of the class fields that are identifiers
+
+	extraRead, extraAssign Type // (inherited, if not declared)
 }
 
 var (
@@ -220,6 +226,45 @@ func (r *Record) AddClassField(f RecordField) *Record {
 	return r
 }
 
+// SetExtraFields makes the record open: besides its declared fields,
+// it has any other field, whose read type is read and whose
+// assignment type is assign. If assign is nil, the extra fields are
+// read-only. This describes host objects that accept unknown fields,
+// as in Python stubs a class declares
+//
+//	def __getattr__(self, name: str) -> read: ...
+//	def __setattr__(self, name: str, value: assign) -> None: ...
+//
+// Then x.other (and x["other"], if the record is indexable) has type
+// read instead of being an error, x.other = v accepts assign, and the
+// derived constructor accepts **kwargs of type assign. The extra
+// fields are not listed by [Record.FieldNames]. A record's dict-shape
+// companion should accept extra keys too (see [DictShape.SetExtraItems]).
+//
+// A nil read type makes the record closed again (the default).
+func (r *Record) SetExtraFields(read, assign Type) *Record {
+	r.checkMutable()
+	if read == nil {
+		assign = nil
+	}
+	r.extraRead, r.extraAssign = read, assign
+	return r
+}
+
+// ExtraFields returns the read and assignment types of the record's
+// undeclared fields (see [Record.SetExtraFields]), or nil if it has
+// none: those set for the record itself, or else for its first record
+// supertype (depth-first) that has them, since they are inherited.
+func (r *Record) ExtraFields() (read, assign Type) { return r.extra() }
+
+// OwnExtraFields is like [Record.ExtraFields], but reports only the
+// types set for the record itself, not inherited ones.
+func (r *Record) OwnExtraFields() (read, assign Type) { r.derived(); return r.extraRead, r.extraAssign }
+
+// extra returns the extra field types of the record, or of its first
+// record supertype (depth-first) that has them.
+func (r *Record) extra() (read, assign Type) { d := r.derived(); return d.extraRead, d.extraAssign }
+
 // hasOwn reports whether the record declares a field or class field
 // of the specified name.
 func (r *Record) hasOwn(name string) bool {
@@ -281,6 +326,9 @@ func (r *Record) derived() *recordDerived {
 					d.classFields = append(d.classFields, f)
 				}
 			}
+			if d.extraRead == nil && rec.extraRead != nil {
+				d.extraRead, d.extraAssign = rec.extraRead, rec.extraAssign
+			}
 			for _, s := range rec.supers {
 				if s, ok := s.(*Record); ok {
 					visit(s)
@@ -301,12 +349,15 @@ func (r *Record) derived() *recordDerived {
 				d.settable = true
 			}
 		}
+		if d.extraAssign != nil {
+			d.settable = true
+		}
 		if m, ok := asCollection(r, nil).(mappingLike); ok && AssignableFrom(m.KeyType(), Str, nil) {
 			d.indexable = true
 		}
 		d.ctor = r.init
 		if d.ctor == nil {
-			d.ctor = r.derivedConstructor(d.fields)
+			d.ctor = r.derivedConstructor(d.fields, d.extraAssign)
 		}
 	})
 	return &r.d
@@ -314,8 +365,9 @@ func (r *Record) derived() *recordDerived {
 
 // derivedConstructor returns the constructor signature derived from
 // the fields: keyword-only parameters of the fields' assignment types,
-// mandatory if the field is required.
-func (r *Record) derivedConstructor(fields []*RecordField) CallableType {
+// mandatory if the field is required, and **kwargs of the assignment
+// type of the extra fields, if any.
+func (r *Record) derivedConstructor(fields []*RecordField, kwargs Type) CallableType {
 	var (
 		names     []string
 		types     []Type
@@ -333,7 +385,7 @@ func (r *Record) derivedConstructor(fields []*RecordField) CallableType {
 			docs[f.Name] = f.Doc
 		}
 	}
-	c := NewCallable(names, types, 0, 0, mandatory, nil, nil, r)
+	c := NewCallable(names, types, 0, 0, mandatory, nil, kwargs, r)
 	return Document(c, CallableDoc{Name: r.name, Doc: r.doc, ParamDocs: docs, Pos: r.pos})
 }
 
@@ -405,8 +457,19 @@ func (r *Record) DictShape() *DictShape { return r.shape }
 func (r *Record) Supertypes(ctx Context) []Type { return r.supers }
 
 // Field returns the read type of the named field (or method), or of
-// the field of a supertype; or nil.
+// the field of a supertype; or else the read type of the extra fields
+// (see [Record.SetExtraFields]), if any; or nil.
 func (r *Record) Field(name string, ctx Context) Type {
+	if t := r.declaredField(name, ctx); t != nil {
+		return t
+	}
+	read, _ := r.extra()
+	return read
+}
+
+// declaredField returns the read type of the named field (or method),
+// or of the field of a supertype, or nil.
+func (r *Record) declaredField(name string, ctx Context) Type {
 	if f := r.derived().byName[name]; f != nil {
 		return f.Type
 	}
@@ -421,6 +484,14 @@ func (r *Record) Field(name string, ctx Context) Type {
 	return nil
 }
 
+// isExtra reports whether the named field is an extra field: not
+// declared by the record or its supertypes, although the record has
+// extra fields.
+func (r *Record) isExtra(name string) bool {
+	read, _ := r.extra()
+	return read != nil && r.declaredField(name, nil) == nil
+}
+
 // FieldNames returns the names of the fields that are identifiers.
 func (r *Record) FieldNames() []string { return r.derived().idNames }
 
@@ -433,13 +504,22 @@ func (r *Record) SetFieldType(name string, ctx Context) Type {
 	if f := r.derived().byName[name]; f != nil {
 		return f.AssignType
 	}
+	if r.isExtra(name) {
+		_, assign := r.extra()
+		return assign
+	}
 	return nil
 }
 
-// ReadOnly reports whether the named field cannot be assigned.
+// ReadOnly reports whether the named field cannot be assigned: a
+// read-only field or method, or an extra field if the extra fields
+// have no assignment type.
 func (r *Record) ReadOnly(name string) bool {
-	f := r.derived().byName[name]
-	return f != nil && (f.ReadOnly || f.Method)
+	if f := r.derived().byName[name]; f != nil {
+		return f.ReadOnly || f.Method
+	}
+	_, assign := r.extra()
+	return assign == nil && r.isExtra(name)
 }
 
 // IndexType returns the read type of the field named by a constant
@@ -449,10 +529,13 @@ func (r *Record) IndexType(key string, ctx Context) (Type, bool) {
 	if !d.indexable {
 		return nil, false
 	}
-	if f := d.byName[key]; f != nil && !f.Method {
-		return f.Type, true
+	if f := d.byName[key]; f != nil {
+		if !f.Method {
+			return f.Type, true
+		}
+		return nil, true
 	}
-	return nil, true
+	return d.extraRead, true
 }
 
 // SetIndexable reports whether x["f"] = v is permitted for some field.
@@ -464,8 +547,15 @@ func (r *Record) SetIndexable() bool {
 // SetIndexType returns the assignment type of the field named by a
 // constant key, if it differs from its read type.
 func (r *Record) SetIndexType(key string, ctx Context) (Type, bool) {
-	if f := r.derived().byName[key]; f != nil && f.AssignType != nil && !f.Method {
-		return f.AssignType, true
+	d := r.derived()
+	if f := d.byName[key]; f != nil {
+		if f.AssignType != nil && !f.Method {
+			return f.AssignType, true
+		}
+		return nil, false
+	}
+	if d.extraAssign != nil {
+		return d.extraAssign, true
 	}
 	return nil, false
 }

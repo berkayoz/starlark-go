@@ -108,6 +108,29 @@ class Item:
 Weird = TypedDict("Weird", {"a-b": int, "c.d": Required[str]}, total=False)
 """Weird has keys that are not identifiers."""
 
+class Open:
+    """Open accepts any other field."""
+
+    name: Required[str]
+
+    def __getattr__(self, name: str) -> Any: ...
+    def __setattr__(self, name: str, value: int | str) -> None: ...
+
+class OpenDict(TypedDict, extra_items=Any):
+    name: str
+
+class ClosedDict(TypedDict, total=False, closed=True):
+    name: str
+
+LabelsDict = TypedDict(
+    "LabelsDict",
+    {
+        "app.name": str,
+    },
+    total=False,
+    extra_items=str,
+)
+
 Meta = _Meta
 
 def make_probe(

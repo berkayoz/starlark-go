@@ -205,6 +205,10 @@ func (c *checker) checkDictShape(e *syntax.DictExpr, shape *DictShape) Type {
 			for _, v := range values {
 				k := shape.Key(v)
 				if k == nil {
+					if extra := shape.extraType(); extra != nil {
+						wants = append(wants, extra)
+						continue
+					}
 					c.errorUnknownKey(entry.Key, shape, v)
 					continue
 				}
@@ -216,6 +220,11 @@ func (c *checker) checkDictShape(e *syntax.DictExpr, shape *DictShape) Type {
 		}
 		k := shape.Key(key)
 		if k == nil {
+			if extra := shape.extraType(); extra != nil {
+				// (PEP 728) An extra item.
+				c.checkShapeValue(entry, shape, syntax.Quote(key, false), extra)
+				continue
+			}
 			c.errorUnknownKey(entry.Key, shape, key)
 			c.infer(entry.Value)
 			continue
@@ -294,6 +303,8 @@ func (c *checker) checkDictComprehensionShape(entry *syntax.DictEntry, shape *Di
 	for _, v := range values {
 		if k := shape.Key(v); k != nil {
 			wants = append(wants, k.Type)
+		} else if extra := shape.extraType(); extra != nil {
+			wants = append(wants, extra)
 		} else {
 			c.errorfUntyped(syntax.Start(entry.Key), "dict comprehension of type '%s' has unknown key %s%s",
 				shape, syntax.Quote(v, false), keyHint(v, shape.KeyNames()))

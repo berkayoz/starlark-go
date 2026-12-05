@@ -2075,3 +2075,62 @@ obj: Obj
 x = obj.get("kind")
 ks: list[str] = obj.keys()
 obj.update({}) ### `does not have field 'update'`
+---
+# extra_fields option:records
+# A record with extra fields (__getattr__ and __setattr__): unknown
+# fields and constant keys have the extra type.
+def f(o: OpenObj) -> None:
+    n: str = o.name
+    x: int = o.other
+    o.other = [1]
+    o["other-key"] = 2
+    y: str = o["other-key"]
+    o.name = 1 ### `cannot assign type 'int' to 'o.name' of type 'str'`
+    o.uid = "x" ### `field 'uid' of 'o' of type 'OpenObj' is read-only`
+    ks: list[str] = o.keys()  # a method of Mapping, not an extra field
+    z: int = o.keys ### `cannot assign type`
+---
+# option:records
+# The derived constructor accepts **kwargs of the extra assign type.
+o: OpenObj = OpenObj(name = "a", replicas = 3, extra = {"a": 1})
+o2: OpenObj = OpenObj(replicas = 3) ### `missing 1 required argument: name`
+---
+# option:records
+# Read-only extra fields.
+def f(r: ReadExtra) -> None:
+    x: int = r.other
+    y: str = r.other ### `cannot assign type 'int' to 'y' of type 'str'`
+    r.other = 1 ### `field 'other' of 'r' of type 'ReadExtra' is read-only`
+    r.name = "n"
+r: ReadExtra = ReadExtra(name = "a", other = 1) ### `unexpected keyword argument: other`
+---
+# extra_items option:records
+# A dict shape with extra items (PEP 728).
+d: IntsDict = {"name": "a", "count": 1, "more": 2}
+e: IntsDict = {"name": "a", "count": "x"} ### `in dict literal of type 'IntsDict', key "count" got value of type 'str', want 'int'`
+c: ClosedDict = {"name": "a", "count": 1} ### `dict literal of type 'ClosedDict' has unknown key "count"`
+o: OpenObjDict = {"name": "a", "anything": [1], "else": None}
+n: int = d["count"]
+s: str = d["name"]
+d["other"] = 3
+d["other"] = "x" ### `cannot assign type 'str' to 'd\["other"\]'`
+x = c["count"] ### `'c' of type 'ClosedDict' has no key "count"`
+d2 = IntsDict(name = "a", count = 1)
+d3 = IntsDict(name = "a", count = "x") ### `residual keyword arguments must be 'int', not 'str'`
+---
+# option:records
+# Assignability between dict shapes, following PEP 728.
+def f(ints: IntsDict, closed: ClosedDict, name: NameDict, sub: IntsSubDict, req: IntsReqDict) -> None:
+    a: NameDict = ints         # an open shape accepts any extra keys
+    b: NameDict = closed
+    c: IntsDict = sub          # count is a non-required int: an extra item
+    d: IntsSubDict = ints      # count may be one of ints' extra items
+    e: IntsDict = name ### `cannot assign type 'NameDict' to 'e' of type 'IntsDict'`
+    g: IntsDict = req ### `cannot assign type 'IntsReqDict' to 'g' of type 'IntsDict'`
+    h: ClosedDict = ints ### `cannot assign type 'IntsDict' to 'h' of type 'ClosedDict'`
+    i: ClosedDict = name ### `cannot assign type 'NameDict' to 'i' of type 'ClosedDict'`
+    j: IntsDict = closed ### `cannot assign type 'ClosedDict' to 'j' of type 'IntsDict'`
+    k: Mapping[str, int | str] = ints  # a shape with extra items is a Mapping of its values
+    l: Mapping[str, str] = closed
+    m: Mapping[str, str] = ints ### `cannot assign type 'IntsDict' to 'm' of type 'Mapping\[str, str\]'`
+    n: Mapping[str, str] = name ### `cannot assign type 'NameDict' to 'n' of type 'Mapping\[str, str\]'`

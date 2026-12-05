@@ -358,6 +358,16 @@ func (w *writer) record(name string, r *types.Record, doc string) {
 		}
 		members = append(members, buf.String())
 	}
+	// Extra fields (__getattr__ and __setattr__).
+	if read, assign := r.OwnExtraFields(); read != nil {
+		path := name + ".__getattr__"
+		var buf bytes.Buffer
+		fmt.Fprintf(&buf, "    def __getattr__(self, name: str) -> %s: ...\n", w.typeExpr(path, read, false))
+		if assign != nil {
+			fmt.Fprintf(&buf, "    def __setattr__(self, name: str, value: %s) -> None: ...\n", w.typeExpr(name+".__setattr__", assign, false))
+		}
+		members = append(members, buf.String())
+	}
 	// Members of the class value: static methods.
 	for _, f := range r.OwnClassFields() {
 		path := name + "." + f.Name
@@ -398,6 +408,14 @@ func (w *writer) shape(name string, s *types.DictShape, doc string) {
 	}
 	// total=False unless most keys are required.
 	total := required > len(keys)-required
+	// The extra items (PEP 728).
+	var extra string
+	switch e := s.ExtraItems(); {
+	case e == types.Never:
+		extra = "closed=True"
+	case e != nil:
+		extra = "extra_items=" + w.typeExpr(name+".extra_items", e, false)
+	}
 	field := func(path string, k *types.ShapeKey) string {
 		t := w.typeExpr(path, k.Type, false)
 		switch {
@@ -423,12 +441,18 @@ func (w *writer) shape(name string, s *types.DictShape, doc string) {
 		if !total {
 			args += ", total=False"
 		}
+		if extra != "" {
+			args += ", " + extra
+		}
 		line := name + " = TypedDict(" + args + ")"
 		if len(line) > 79 {
 			line = name + " = TypedDict(\n    " + syntax.Quote(name, false) + ",\n    {\n        " +
 				strings.Join(entries, ",\n        ") + ",\n    },\n"
 			if !total {
 				line += "    total=False,\n"
+			}
+			if extra != "" {
+				line += "    " + extra + ",\n"
 			}
 			line += ")"
 		}
@@ -439,11 +463,14 @@ func (w *writer) shape(name string, s *types.DictShape, doc string) {
 		return
 	}
 
-	if total {
-		w.printf("class %s(TypedDict):\n", name)
-	} else {
-		w.printf("class %s(TypedDict, total=False):\n", name)
+	bases := "TypedDict"
+	if !total {
+		bases += ", total=False"
 	}
+	if extra != "" {
+		bases += ", " + extra
+	}
+	w.printf("class %s(%s):\n", name, bases)
 	// The keys are separated by blank lines only if some have docs.
 	var parts []string
 	if doc != "" {

@@ -235,6 +235,17 @@ def new_garden(name: str, *, season: Season = "spring") -> Garden:
 
 MAX_BEDS: int
 """The maximum number of beds of a garden."""
+
+class Note(Mapping[str, Any]):
+    """A Note accepts any other field."""
+
+    text: Required[str]
+
+    def __getattr__(self, name: str) -> Any: ...
+    def __setattr__(self, name: str, value: str | int) -> None: ...
+
+class NoteDict(TypedDict, total=False, extra_items=str | int):
+    text: Required[str]
 -- host/v1/api.stari --
 """The public API: re-exports of the garden types."""
 
@@ -394,6 +405,22 @@ v: Any = Garden‸.typ("spec")  #@ diag: does not have field 'typ' (did you mean
 load("@host//api.stari", "Garden")
 x = Garden.‸
 #@ anydiags: yes #@ complete: type, named #@ complete!: spec, status, metadata #@ detail(named): def named(name: str) -> Garden
+-- app/c15.star --
+load("@host//garden.stari", "Note", "NoteDict")
+n: Note = Note(text = "t", color = "red")
+x = n.‸color  #@ hover: (field) Note.color: Any
+y = n["‸shade"]  #@ hover: (key) Note["shade"]: Any
+n.‸size = 3  #@ hover: (field) Note.size: int | str
+d: NoteDict = {"text": "t", "‸extra": 1}  #@ hover: (key) NoteDict["extra"]: int | str
+e: NoteDict = {"text": "t", "bad": ‸[]}  #@ diag: key "bad" got value of type 'list[Never]', want 'int | str'
+f = ‸NoteDict  #@ hover: class NoteDict(TypedDict, extra_items=int | str)
+-- app/c16.star --
+load("@host//garden.stari", "Note", "NoteDict")
+n = Note(text = "t")
+n.‸
+#@ anydiags: yes #@ complete: text, get, keys #@ complete!: color, __getattr__, __setattr__
+d: NoteDict = {"text": "t", "‸"}
+#@ complete!: text, extra
 -- app/c12.star --
 load("@host//api.stari", "Garden")
 g = Garden()

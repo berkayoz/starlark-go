@@ -200,3 +200,27 @@ def bad(beds: list[BedDict] = [{"nme": "a"}]) -> None:
 	ev.exec(`frozen = [{"name": "a"}]`)
 	ev.exec(`arg({"kind": "k", "beds": frozen}, frozen)`)
 }
+
+func TestRecordsDynamicExtraItems(t *testing.T) {
+	ints := types.NewDictShape("IntsDict").
+		AddKey(types.ShapeKey{Name: "name", Type: types.Str, Required: true}).
+		SetExtraItems(types.Int)
+	closed := types.NewDictShape("ClosedDict").
+		AddKey(types.ShapeKey{Name: "name", Type: types.Str, Required: true}).
+		SetExtraItems(types.Never)
+	ev := newDynEval(t)
+	ev.globals = StringDict{
+		"IntsDict":   typeName{ints, ints.Class()},
+		"ClosedDict": typeName{closed, closed.Class()},
+	}
+	ev.exec(`
+def f(d: IntsDict) -> None:
+    pass
+
+def g(d: ClosedDict, ds: list[IntsDict] = []) -> None:
+    pass
+`)
+	ev.exec(`f({"name": "a", "x": 1, "y": 2})`, `g({"name": "a"}, [{"name": "b", "z": 3}])`)
+	ev.assertExecThrows("in call to f(), parameter 'd' got value of type 'dict[str, str]', want 'IntsDict'", `f({"name": "a", "x": "s"})`)
+	ev.assertExecThrows("in call to g(), parameter 'd' got value of type 'dict[str, int | str]', want 'ClosedDict'", `g({"name": "a", "x": 1})`)
+}

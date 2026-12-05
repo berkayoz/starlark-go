@@ -109,9 +109,16 @@ func fieldOf1(t types.Type, name string) (fieldInfo, bool) {
 		rf := t.FieldByName(name)
 		if rf == nil {
 			// A method of a supertype, such as Mapping.get.
-			if ft := types.Field(t, name, typeCtx); ft != nil {
-				f.read = ft
-				_, f.method = ft.(types.CallableType)
+			for _, sup := range t.Supertypes(typeCtx) {
+				if ft := types.Field(sup, name, typeCtx); ft != nil {
+					f.read = ft
+					_, f.method = ft.(types.CallableType)
+					return f, true
+				}
+			}
+			// An extra field (__getattr__).
+			if read, assign := t.ExtraFields(); read != nil {
+				f.read, f.assign = read, assign
 				return f, true
 			}
 			return f, false
@@ -121,6 +128,11 @@ func fieldOf1(t types.Type, name string) (fieldInfo, bool) {
 	case *types.DictShape:
 		k := t.Key(name)
 		if k == nil {
+			// An extra item (PEP 728).
+			if e := t.ExtraItems(); e != nil && e != types.Never {
+				f.read = e
+				return f, true
+			}
 			return f, false
 		}
 		f.read, f.doc, f.required, f.pos = k.Type, k.Doc, k.Required, k.Pos

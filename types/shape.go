@@ -46,6 +46,10 @@ type DictShape struct {
 	doc  string
 	pos  syntax.Position
 	keys []*ShapeKey
+	// extra is the type of the values of keys not declared (see
+	// SetExtraItems): nil if the shape is open (the default), and
+	// Never if it is closed.
+	extra Type
 
 	class  *ClassType
 	frozen atomic.Bool
@@ -59,6 +63,7 @@ type shapeDerived struct {
 	values   Type     // union of the value types
 	required []string // names of required keys, in declaration order
 	ctor     CallableType
+	super    Type // the Mapping supertype
 }
 
 var (
@@ -117,6 +122,50 @@ func (s *DictShape) AddKey(k ShapeKey) *DictShape {
 	return s
 }
 
+// SetExtraItems declares the type of the values of the keys that the
+// shape does not declare, as PEP 728's TypedDict(..., extra_items=T)
+// does: a dict of the shape may have any other string key whose value
+// has type t. A dict literal checked against the shape may then have
+// other keys, whose values are checked against t, and d["other"] has
+// type t. The shape's constructor accepts **kwargs of type t.
+//
+// If t is [Never], the shape is closed (PEP 728's closed=True): a dict
+// of the shape has no keys but those declared. A nil t makes the shape
+// open again, the default: a dict of the shape may have other keys, of
+// unknown types (a structural subtype), but a dict literal may not.
+//
+// Assignability between dict shapes follows PEP 728: a shape B is
+// assignable to a shape A with extra items of type E only if each key
+// of B that A does not declare is not required and has type E, and B's
+// extra items (object, if B is open) have type E. A key of A that B
+// lacks may be supplied by B's extra items, if it is not required and
+// has their type. A closed shape, or one with extra items, has the
+// supertype Mapping[str, V] for V the union of its value types and the
+// extra type.
+func (s *DictShape) SetExtraItems(t Type) *DictShape {
+	s.checkMutable()
+	s.extra = t
+	return s
+}
+
+// ExtraItems returns the type of the values of the keys that the shape
+// does not declare (see [DictShape.SetExtraItems]): nil if the shape
+// is open, and [Never] if it is closed.
+func (s *DictShape) ExtraItems() Type { return s.extra }
+
+// Closed reports whether the shape is closed: whether a dict of the
+// shape has only the declared keys.
+func (s *DictShape) Closed() bool { return s.extra == Never }
+
+// extraType returns the type of the values of undeclared keys, if a
+// dict of the shape may have such keys of a known type, or nil.
+func (s *DictShape) extraType() Type {
+	if s.extra == Never {
+		return nil
+	}
+	return s.extra
+}
+
 func (s *DictShape) derived() *shapeDerived {
 	s.once.Do(func() {
 		s.frozen.Store(true)
@@ -132,7 +181,16 @@ func (s *DictShape) derived() *shapeDerived {
 			}
 		}
 		slices.Sort(d.names)
+		if s.extra != nil {
+			values = append(values, s.extra)
+		}
 		d.values = Union(values...)
+		d.super = mappingOfObject
+		if s.extra != nil {
+			// A dict of a closed shape, or of one with extra items,
+			// has no values of other types.
+			d.super = Mapping(Str, d.values)
+		}
 		var (
 			names     []string
 			types     []Type
@@ -149,7 +207,7 @@ func (s *DictShape) derived() *shapeDerived {
 				}
 			}
 		}
-		c := NewCallable(names, types, 0, 0, mandatory, nil, nil, s)
+		c := NewCallable(names, types, 0, 0, mandatory, nil, s.extraType(), s)
 		ctor := Document(c, CallableDoc{Name: s.name, Doc: s.doc, ParamDocs: docs, Pos: s.pos})
 		d.ctor = ctor
 	})
@@ -166,6 +224,12 @@ func (s *DictShape) String() string {
 	var buf strings.Builder
 	buf.WriteString("TypedDict(")
 	writeTypeDict(&buf, s.derived().names, func(k string) Term { return s.d.byName[k].Type })
+	switch {
+	case s.extra == Never:
+		buf.WriteString(", closed=True")
+	case s.extra != nil:
+		buf.WriteString(", extra_items=" + s.extra.String())
+	}
 	buf.WriteString(")")
 	return buf.String()
 }
@@ -191,7 +255,8 @@ func (s *DictShape) KeyNames() []string { return s.derived().names }
 // order. The caller must not modify the result.
 func (s *DictShape) RequiredKeys() []string { return s.derived().required }
 
-// ValueType returns the union of the types of the values of the keys.
+// ValueType returns the union of the types of the values of the keys,
+// and of the extra items, if any.
 func (s *DictShape) ValueType() Type { return s.derived().values }
 
 // Class returns the type of the value of the shape's name: a callable
@@ -208,7 +273,7 @@ func (s *DictShape) ConstructorType() CallableType { return s.derived().ctor }
 // mappingOfObject is the supertype of every dict shape.
 var mappingOfObject = Mapping(Str, Object)
 
-func (s *DictShape) Supertypes(ctx Context) []Type { return []Type{mappingOfObject} }
+func (s *DictShape) Supertypes(ctx Context) []Type { return []Type{s.derived().super} }
 
 // Field returns the type of a method of the dict, such as get or
 // items, as if the shape were dict[str, V] for V the union of its
@@ -217,12 +282,13 @@ func (s *DictShape) Field(name string, ctx Context) Type {
 	return builtinField(Dict(Str, s.ValueType()), name, ctx)
 }
 
-// IndexType returns the type of d[key]. An unknown key is an error.
+// IndexType returns the type of d[key]. An unknown key is an error,
+// unless the shape has extra items (see [DictShape.SetExtraItems]).
 func (s *DictShape) IndexType(key string, ctx Context) (Type, bool) {
 	if k := s.derived().byName[key]; k != nil {
 		return k.Type, true
 	}
-	return nil, true
+	return s.extraType(), true
 }
 
 func (s *DictShape) SetIndexable() bool { return true }
@@ -231,6 +297,9 @@ func (s *DictShape) SetIndexable() bool { return true }
 func (s *DictShape) SetIndexType(key string, ctx Context) (Type, bool) {
 	if k := s.derived().byName[key]; k != nil {
 		return k.Type, true
+	}
+	if t := s.extraType(); t != nil {
+		return t, true
 	}
 	return nil, false
 }
@@ -290,7 +359,31 @@ func (s *DictShape) AssignableFrom(t Type, ctx Context) bool {
 
 	for _, k := range s.derived().byName {
 		k2 := that.Key(k.Name)
-		if k2 == nil || k.Required != k2.Required || !ConsistentEquals(k.Type, k2.Type, a) {
+		if k2 == nil {
+			// (PEP 728) The key may be one of that's extra items.
+			if e := that.extraType(); e != nil && !k.Required && ConsistentEquals(k.Type, e, a) {
+				continue
+			}
+			return false
+		}
+		if k.Required != k2.Required || !ConsistentEquals(k.Type, k2.Type, a) {
+			return false
+		}
+	}
+	if s.extra != nil {
+		// (PEP 728) The other keys of that must be non-required
+		// extra items of this shape, and that's extra items (object,
+		// if that is open) must have their type.
+		for _, k2 := range that.Keys() {
+			if s.Key(k2.Name) == nil && (k2.Required || !ConsistentEquals(s.extra, k2.Type, a)) {
+				return false
+			}
+		}
+		e := that.extra
+		if e == nil {
+			e = Object
+		}
+		if !ConsistentEquals(s.extra, e, a) {
 			return false
 		}
 	}

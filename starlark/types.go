@@ -835,16 +835,21 @@ func elemsAreInstances(x Value, t types.Type) bool {
 }
 
 // shapeIsInstance reports whether the dict d has the dict shape t:
-// its keys are strings that are keys of t, its values are instances
-// of their types, and it has t's required keys.
+// its keys are strings that are keys of t (or, if t has extra items,
+// any strings), its values are instances of their types (or of the
+// type of the extra items), and it has t's required keys.
 func shapeIsInstance(d *Dict, t *types.DictShape) bool {
+	extra := t.ExtraItems()
 	for e := d.ht.head; e != nil; e = e.next {
 		k, ok := e.key.(String)
 		if !ok {
 			return false
 		}
-		key := t.Key(string(k))
-		if key == nil || !isInstance(e.value, key.Type) {
+		want := extra
+		if key := t.Key(string(k)); key != nil {
+			want = key.Type
+		}
+		if want == nil || !isInstance(e.value, want) {
 			return false
 		}
 	}
