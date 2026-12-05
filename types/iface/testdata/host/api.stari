@@ -64,6 +64,17 @@ class Widget(Labeled):
     spec: WidgetSpec | None
     size: Quantity | None
 
+    @staticmethod
+    def type(path: Literal["spec", "spec.items[]"]) -> Callable[..., Any]:
+        """Type returns the constructor of the type at a path.
+
+        Args:
+          path: A path within a widget.
+        """
+
+    @classmethod
+    def named(cls, name: str) -> Widget: ...
+
 class WidgetSpec:
     items: list[Item] | None
     probes: dict[str, Probe]

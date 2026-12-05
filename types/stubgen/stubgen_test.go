@@ -86,7 +86,11 @@ func init() {
 		AddField(types.RecordField{Name: "z-z", Type: types.Int, ReadOnly: true}).
 		AddField(types.RecordField{Name: "uid", Type: types.Str, ReadOnly: true, Doc: "Assigned by the host."}).
 		AddField(types.RecordField{Name: "conditions", Type: types.List(condDictT)}).
-		AddField(types.RecordField{Name: "describe", Type: describe, Method: true})
+		AddField(types.RecordField{Name: "describe", Type: describe, Method: true}).
+		AddClassField(types.RecordField{Name: "type", Type: types.Document(
+			types.NewCallable([]string{"path"}, []types.Type{types.Literals("meta", "httpGet")}, 0, 1, []bool{true}, nil, nil, types.AnyCallable),
+			types.CallableDoc{Doc: "Type returns the constructor of the type at a path.", ParamDocs: map[string]string{"path": "A path within a probe."}})}).
+		AddClassField(types.RecordField{Name: "named", Type: types.NewCallable([]string{"name"}, []types.Type{types.Str}, 0, 1, []bool{true}, nil, nil, probeT), Doc: "Named returns the probe of that name."})
 	probeDictT.
 		AddKey(types.ShapeKey{Name: "meta", Type: metaT, Required: true}).
 		AddKey(types.ShapeKey{Name: "initialDelaySeconds", Type: intOrNone}).
@@ -240,7 +244,8 @@ func TestCompare(t *testing.T) {
 	other := types.NewRecord("HTTPGetAction").SetDoc("Different.").
 		AddField(types.RecordField{Name: "path", Type: types.Str, Doc: "The path to request."}).
 		AddField(types.RecordField{Name: "port", Type: types.Int, ReadOnly: true, Doc: "The port."}).
-		AddField(types.RecordField{Name: "host", Type: types.Str})
+		AddField(types.RecordField{Name: "host", Type: types.Str}).
+		AddClassField(types.RecordField{Name: "of", Type: types.SimpleCallable(nil, false, types.Str)})
 	var got []string
 	for _, d := range stubgen.Compare(httpGetT, other) {
 		got = append(got, d.String())
@@ -252,6 +257,7 @@ func TestCompare(t *testing.T) {
 		`HTTPGetAction.port: read type is int | None in Go, but int in the interface file`,
 		`HTTPGetAction.port: is not read-only in Go, but in the interface file`,
 		`HTTPGetAction.__init__: has signature (*, path: str, port: [int | None]) -> HTTPGetAction in Go, but (*, path: [str], host: [str]) -> HTTPGetAction in the interface file`,
+		`HTTPGetAction: has static methods [] in Go, but [of] in the interface file`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("Compare:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

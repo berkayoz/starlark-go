@@ -338,23 +338,28 @@ func documentDef(def *syntax.DefStmt, name string, c CallableType) *DocumentedCa
 }
 
 // methodType returns the type of a method: that of its def statement
-// without the first parameter, self.
-func (tg *tagger) methodType(def *syntax.DefStmt) CallableType {
+// without the first parameter, self (or, for a class method, cls).
+// For a static method (self == ""), it is the type of the def
+// statement.
+func (tg *tagger) methodType(def *syntax.DefStmt, self string) CallableType {
 	fn := def.Function.(*resolve.Function)
 	c, annots := tg.funcType(def, fn)
 	tg.funcs = append(tg.funcs, fn)
 	tg.params(def.Params, annots)
 	tg.funcs = tg.funcs[:len(tg.funcs)-1]
+	if self == "" {
+		return c
+	}
 	if len(def.Params) == 0 {
-		tg.errorf(def.Lparen, "method '%s' must have a 'self' parameter", def.Name.Name)
+		tg.errorf(def.Lparen, "method '%s' must have a '%s' parameter", def.Name.Name, self)
 		return c
 	}
 	if _, ok := def.Params[0].(*syntax.Ident); !ok || c.NumPositionalParams() == 0 {
-		tg.errorf(syntax.Start(def.Params[0]), "the first parameter of method '%s' must be 'self'", def.Name.Name)
+		tg.errorf(syntax.Start(def.Params[0]), "the first parameter of method '%s' must be '%s'", def.Name.Name, self)
 		return c
 	}
 	if def.ParamType(0) != nil {
-		tg.errorf(syntax.Start(def.ParamTypes[0]), "the 'self' parameter of method '%s' must not have a type annotation", def.Name.Name)
+		tg.errorf(syntax.Start(def.ParamTypes[0]), "the '%s' parameter of method '%s' must not have a type annotation", self, def.Name.Name)
 	}
 	n := c.NumNonResidualParams()
 	names := c.ParamNames()[1:]
@@ -397,8 +402,12 @@ func (tg *tagger) recordClass(class *syntax.ClassStmt, r *Record) {
 		setters    = make(map[string]bool) // properties with setters
 		getters    = make(map[string]bool) // keys with __getitem__ but not __setitem__
 	)
+	var (
+		classFields []*RecordField // static and class methods
+		classByName = make(map[string]bool)
+	)
 	add := func(pos syntax.Position, f *RecordField) {
-		if byName[f.Name] != nil {
+		if byName[f.Name] != nil || classByName[f.Name] {
 			tg.errorf(pos, "duplicate field '%s' in class '%s'", f.Name, r.Name())
 			return
 		}
@@ -419,9 +428,31 @@ func (tg *tagger) recordClass(class *syntax.ClassStmt, r *Record) {
 
 		case *syntax.DefStmt:
 			name := member.Name.Name
-			c := tg.methodType(member)
+			kind, target := decoratorKind(member)
+			self := "self"
+			switch kind {
+			case "staticmethod":
+				self = ""
+			case "classmethod":
+				self = "cls"
+			}
+			c := tg.methodType(member, self)
 			mdoc, _ := splitDocstring(member.Body)
-			switch kind, target := decoratorKind(member); kind {
+			switch kind {
+			case "staticmethod", "classmethod":
+				// A member of the class value, such as Garden.type.
+				if byName[name] != nil || classByName[name] {
+					tg.errorf(member.Name.NamePos, "duplicate field '%s' in class '%s'", name, r.Name())
+					continue
+				}
+				classByName[name] = true
+				classFields = append(classFields, &RecordField{
+					Name: name,
+					Type: documentDef(member, name, c),
+					Doc:  mdoc,
+					Pos:  member.Name.NamePos,
+				})
+
 			case "property":
 				if c.NumNonResidualParams() > 0 || c.VarargsType() != nil || c.KwargsType() != nil {
 					tg.errorf(member.Lparen, "property '%s' must have only the parameter 'self'", name)
@@ -536,16 +567,20 @@ func (tg *tagger) recordClass(class *syntax.ClassStmt, r *Record) {
 	for _, f := range fields {
 		r.AddField(*f)
 	}
+	for _, f := range classFields {
+		r.AddClassField(*f)
+	}
 }
 
 // decoratorKind returns the kind of the decorators of a method:
-// "property", "overload", or "setter" (and the name of its property),
-// or "".
+// "property", "overload", "staticmethod", "classmethod", or "setter"
+// (and the name of its property), or "".
 func decoratorKind(def *syntax.DefStmt) (kind, target string) {
 	for _, d := range def.Decorators {
 		switch x := d.X.(type) {
 		case *syntax.Ident:
-			if x.Name == "property" || x.Name == "overload" {
+			switch x.Name {
+			case "property", "overload", "staticmethod", "classmethod":
 				return x.Name, ""
 			}
 		case *syntax.DotExpr:

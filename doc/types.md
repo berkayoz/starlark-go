@@ -187,6 +187,17 @@ their assignment types, mandatory if required, and whose result is the record. S
 required field is an error ("'Probe()' missing 1 required argument:
 name"). An explicit constructor signature may replace the derived one.
 
+The class value may also have members of its own, *class fields*,
+such as a static method that returns the constructor of a nested
+type: `Endpoint = Garden.type("spec.beds[]")`. A call of a class field
+is checked against its signature, and an unknown member of the class
+is an error with a suggestion, as for fields ("'Garden' of type
+'type[Garden]' does not have field 'typ' (did you mean 'type'?)").
+Class fields are not fields of instances, parameters of the
+constructor, or keys, and they are inherited from record supertypes.
+This follows Python's `@staticmethod` and `@classmethod`, which
+pyright and mypy show as members of `type[X]`.
+
 ## Dict shapes
 
 A dict shape is the structural type of a dict with known string keys,
@@ -346,6 +357,28 @@ class Probe(Mapping[str, Any]):
   parameter, `self`, has no annotation.
 - The constructor is derived from the fields (see Records above);
   `def __init__(self, ...)` declares an explicit one.
+- A `def` decorated with `@staticmethod` declares a class field: a
+  member of the class value, such as `Garden.type`, not of its
+  instances. It has no `self` parameter, and may have a docstring with
+  an `Args:` section. A `@classmethod` is the same, except that its
+  first parameter, `cls`, has no annotation and is dropped, as `self`
+  is. A parameter with a literal type, such as
+  `path: Literal["spec", "spec.beds[]"]`, completes its values in
+  tools, as for any function.
+
+  ```python
+  class Garden(Labeled):
+      @staticmethod
+      def type(path: Literal["spec", "spec.beds[]"]) -> Callable[..., Any]:
+          """Type returns the constructor of the type at a path.
+
+          Args:
+            path: A path within a garden.
+          """
+
+      @classmethod
+      def named(cls, name: str) -> Garden: ...
+  ```
 
 ### Dict shapes
 
@@ -643,11 +676,16 @@ implementation (see `starlark/builtin_signatures.go`).
 - `types.Record` and `types.DictShape` are built by applications
   with `types.NewRecord(name)` and `types.NewDictShape(name)`,
   completed by `SetDoc`, `SetPosition`, `SetSupertypes`, `AddField`
-  (`types.RecordField`), `SetConstructor`, `SetDictShape`, and
+  (`types.RecordField`), `AddClassField` (a member of the class value,
+  such as a static method; see `Record.ClassFields` and
+  `Record.ClassFieldByName`), `SetConstructor`, `SetDictShape`, and
   `AddKey` (`types.ShapeKey`), so that records may refer to each
   other in cycles. Their first use freezes them. Each is also a type
   constructor (its `Apply` gives the type itself, or a path type), and
-  its `Class()` is the type of the value of its name. An application
+  its `Class()` is the type of the value of its name (a
+  `types.ClassType`, which implements `HasFields`, `HasFieldNames`,
+  `HasFieldDocs` and `HasFieldPositions` for the record's class
+  fields). An application
   binds a name to a record by predeclaring a value that implements
   `TypeConstructorValue` (returning the record) and `TypedValue`
   (returning `Class()`).

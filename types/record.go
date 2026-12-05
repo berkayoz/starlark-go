@@ -92,6 +92,7 @@ type Record struct {
 	pos    syntax.Position
 	supers []Type
 	own    []*RecordField
+	static []*RecordField // members of the class value
 	init   CallableType
 	shape  *DictShape
 
@@ -109,6 +110,10 @@ type recordDerived struct {
 	indexable bool
 	settable  bool // some non-method field is not read-only
 	ctor      CallableType
+
+	classFields []*RecordField // own class fields, then inherited ones
+	classByName map[string]*RecordField
+	classNames  []string // names of the class fields that are identifiers
 }
 
 var (
@@ -183,13 +188,52 @@ func (r *Record) AddField(f RecordField) *Record {
 	if f.Type == nil {
 		panic(fmt.Sprintf("record %s: field %s has no type", r.name, f.Name))
 	}
-	for _, g := range r.own {
-		if g.Name == f.Name {
-			panic(fmt.Sprintf("record %s: duplicate field %s", r.name, f.Name))
-		}
+	if r.hasOwn(f.Name) {
+		panic(fmt.Sprintf("record %s: duplicate field %s", r.name, f.Name))
 	}
 	r.own = append(r.own, &f)
 	return r
+}
+
+// AddClassField adds a member to the value of the record's name, the
+// class (see [Record.Class]), rather than to its instances: a static
+// method, such as Garden.type in Garden.type("spec.beds[]"), as
+// declared in an interface file by a def statement decorated with
+// @staticmethod or @classmethod. Its Type is usually callable. Class
+// fields are read-only; they are neither fields of instances, nor
+// parameters of the constructor, nor keys. Like instance fields, they
+// are inherited from record supertypes.
+//
+// AddClassField panics if the record already has a field or class
+// field of that name, or if f.Type is nil. The Method, ReadOnly,
+// Required and AssignType fields of f are ignored.
+func (r *Record) AddClassField(f RecordField) *Record {
+	r.checkMutable()
+	if f.Type == nil {
+		panic(fmt.Sprintf("record %s: class field %s has no type", r.name, f.Name))
+	}
+	if r.hasOwn(f.Name) {
+		panic(fmt.Sprintf("record %s: duplicate field %s", r.name, f.Name))
+	}
+	f.Method, f.ReadOnly, f.Required, f.AssignType = false, false, false, nil
+	r.static = append(r.static, &f)
+	return r
+}
+
+// hasOwn reports whether the record declares a field or class field
+// of the specified name.
+func (r *Record) hasOwn(name string) bool {
+	for _, g := range r.own {
+		if g.Name == name {
+			return true
+		}
+	}
+	for _, g := range r.static {
+		if g.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // SetConstructor sets the signature of the record's constructor,
@@ -215,6 +259,7 @@ func (r *Record) derived() *recordDerived {
 		r.frozen.Store(true)
 		d := &r.d
 		d.byName = make(map[string]*RecordField)
+		d.classByName = make(map[string]*RecordField)
 		// Own fields, then those inherited from record supertypes
 		// (depth-first), unless overridden.
 		seen := map[*Record]bool{}
@@ -230,6 +275,12 @@ func (r *Record) derived() *recordDerived {
 					d.fields = append(d.fields, f)
 				}
 			}
+			for _, f := range rec.static {
+				if _, ok := d.classByName[f.Name]; !ok {
+					d.classByName[f.Name] = f
+					d.classFields = append(d.classFields, f)
+				}
+			}
 			for _, s := range rec.supers {
 				if s, ok := s.(*Record); ok {
 					visit(s)
@@ -237,6 +288,11 @@ func (r *Record) derived() *recordDerived {
 			}
 		}
 		visit(r)
+		for _, f := range d.classFields {
+			if IsIdentifier(f.Name) {
+				d.classNames = append(d.classNames, f.Name)
+			}
+		}
 		for _, f := range d.fields {
 			if IsIdentifier(f.Name) {
 				d.idNames = append(d.idNames, f.Name)
@@ -327,6 +383,21 @@ func (r *Record) ExplicitConstructor() CallableType { return r.init }
 // inherited from its supertypes, in order. The caller must not modify
 // the result.
 func (r *Record) OwnFields() []*RecordField { r.derived(); return r.own }
+
+// ClassFields returns the class fields of the record (see
+// [Record.AddClassField]), including inherited ones, in order. The
+// caller must not modify the result.
+func (r *Record) ClassFields() []*RecordField { return r.derived().classFields }
+
+// OwnClassFields returns the class fields declared by the record
+// itself, in order. The caller must not modify the result.
+func (r *Record) OwnClassFields() []*RecordField { r.derived(); return r.static }
+
+// ClassFieldByName returns the named class field (which may be
+// inherited), or nil.
+func (r *Record) ClassFieldByName(name string) *RecordField {
+	return r.derived().classByName[name]
+}
 
 // DictShape returns the record's dict-shape companion, or nil.
 func (r *Record) DictShape() *DictShape { return r.shape }
@@ -456,8 +527,12 @@ type ClassType struct {
 }
 
 var (
-	_ HasDoc      = (*ClassType)(nil)
-	_ HasPosition = (*ClassType)(nil)
+	_ HasDoc            = (*ClassType)(nil)
+	_ HasPosition       = (*ClassType)(nil)
+	_ HasFields         = (*ClassType)(nil)
+	_ HasFieldNames     = (*ClassType)(nil)
+	_ HasFieldDocs      = (*ClassType)(nil)
+	_ HasFieldPositions = (*ClassType)(nil)
 )
 
 // InstanceType returns the type of the instances: the record or shape.
@@ -472,6 +547,52 @@ func (c *ClassType) Supertypes(ctx Context) []Type {
 }
 func (c *ClassType) Doc() string               { return DocOf(c.of) }
 func (c *ClassType) Position() syntax.Position { return PositionOf(c.of) }
+
+// classField returns the named class field of a record's class, or nil.
+func (c *ClassType) classField(name string) *RecordField {
+	if r, ok := c.of.(*Record); ok {
+		return r.ClassFieldByName(name)
+	}
+	return nil
+}
+
+// Field returns the type of the named class field of a record (see
+// [Record.AddClassField]), such as a static method, or nil.
+func (c *ClassType) Field(name string, ctx Context) Type {
+	if f := c.classField(name); f != nil {
+		return f.Type
+	}
+	return nil
+}
+
+// FieldNames returns the names of the class fields that are
+// identifiers.
+func (c *ClassType) FieldNames() []string {
+	if r, ok := c.of.(*Record); ok {
+		return r.derived().classNames
+	}
+	return nil
+}
+
+// FieldDoc returns the doc string of the named class field, or "".
+func (c *ClassType) FieldDoc(name string) string {
+	if f := c.classField(name); f != nil {
+		if f.Doc != "" {
+			return f.Doc
+		}
+		return DocOf(f.Type)
+	}
+	return ""
+}
+
+// FieldPosition returns the position of the named class field's
+// declaration.
+func (c *ClassType) FieldPosition(name string) syntax.Position {
+	if f := c.classField(name); f != nil {
+		return f.Pos
+	}
+	return syntax.Position{}
+}
 
 // IsIdentifier reports whether s is a valid Starlark identifier
 // (and not a keyword), and so may be used as a field name in a dot

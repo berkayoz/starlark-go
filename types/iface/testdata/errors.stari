@@ -143,3 +143,21 @@ def i(a, /, b, /) -> None: ... ### `multiple / parameters not allowed`
 ---
 X = Y
 Y = X ### `'X' refers to itself`
+---
+class C:
+    @classmethod
+    def m() -> int: ... ### `method 'm' must have a 'cls' parameter`
+---
+class C:
+    @classmethod
+    def m(cls: C) -> int: ... ### `the 'cls' parameter of method 'm' must not have a type annotation`
+---
+class C:
+    x: int
+    @staticmethod
+    def x() -> int: ... ### `duplicate field 'x' in class 'C'`
+---
+class C:
+    @staticmethod
+    def m() -> int: ...
+    def m(self) -> int: ... ### `duplicate field 'm' in class 'C'`

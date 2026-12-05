@@ -52,6 +52,18 @@ class Probe(Mapping[str, Any]):
             indent: The indentation, in spaces.
         """
 
+    @staticmethod
+    def type(path: Literal["httpGet", "meta"]) -> Callable:
+        """Type returns the constructor of the type at a path.
+
+        Args:
+            path: A path within a probe.
+        """
+
+    @staticmethod
+    def named(name: str) -> Probe:
+        """Named returns the probe of that name."""
+
 class ProbeDict(TypedDict, total=False):
     meta: Required[Meta]
     initialDelaySeconds: int | None

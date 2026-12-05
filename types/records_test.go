@@ -308,3 +308,42 @@ func exprText(e syntax.Expr) string {
 	}
 	return fmt.Sprintf("%T", e)
 }
+
+func TestRecordClassFields(t *testing.T) {
+	file := "api.stari"
+	pos := syntax.MakePosition(&file, 7, 9)
+	typ := types.Document(
+		types.NewCallable([]string{"path"}, []types.Type{types.Literals("spec", "spec.beds[]")}, 0, 1, []bool{true}, nil, nil, types.AnyCallable),
+		types.CallableDoc{Name: "type", Doc: "Type returns a constructor."})
+	base := types.NewRecord("Base").
+		AddClassField(types.RecordField{Name: "named", Type: types.SimpleCallable([]types.Type{types.Str}, false, types.Any)})
+	r := types.NewRecord("Garden").SetSupertypes(base).
+		AddField(types.RecordField{Name: "spec", Type: types.Str}).
+		AddClassField(types.RecordField{Name: "type", Type: typ, Pos: pos, Method: true, ReadOnly: true})
+	cl := r.Class()
+	if got := fmt.Sprint(cl.FieldNames()); got != "[type named]" {
+		t.Errorf("class field names = %s (own, then inherited)", got)
+	}
+	if cl.Field("type", nil) != typ || cl.Field("spec", nil) != nil || types.Field(cl, "named", nil) == nil {
+		t.Errorf("class fields: type=%v spec=%v", cl.Field("type", nil), cl.Field("spec", nil))
+	}
+	if r.FieldByName("type") != nil || slices.Contains(r.FieldNames(), "type") {
+		t.Errorf("a class field is a field of instances")
+	}
+	if got := types.Signature(r.ConstructorType()); got != "(*, spec: [str]) -> Garden" {
+		t.Errorf("constructor = %s", got)
+	}
+	if cl.FieldDoc("type") != "Type returns a constructor." || cl.FieldPosition("type") != pos {
+		t.Errorf("class field doc %q, position %v", cl.FieldDoc("type"), cl.FieldPosition("type"))
+	}
+	if f := r.ClassFieldByName("type"); f.Method || f.ReadOnly || len(r.OwnClassFields()) != 1 {
+		t.Errorf("class field = %+v", f)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Errorf("AddClassField of a field's name did not panic")
+		}
+	}()
+	types.NewRecord("R").AddField(types.RecordField{Name: "x", Type: types.Int}).
+		AddClassField(types.RecordField{Name: "x", Type: types.Int})
+}

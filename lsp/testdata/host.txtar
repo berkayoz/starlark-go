@@ -98,6 +98,18 @@ class Garden(Labeled):
     status: GardenStatus | None
     """The observed state."""
 
+    @staticmethod
+    def type(path: Literal["spec", "spec.beds[]", "spec.beds[].soil"]) -> Callable[..., Any]:
+        """Type returns the constructor of the type at a path.
+
+        Args:
+          path: A path within a garden.
+        """
+
+    @classmethod
+    def named(cls, name: str) -> Garden:
+        """Named returns the garden of that name."""
+
 class GardenSpec(Mapping[str, Any]):
     """GardenSpec describes a garden."""
 
@@ -304,7 +316,7 @@ load("@host//api.stari", "Garden", "Bed", "make_garden")
 load("//lib/util.star", "bed", "water")
 load("@dep//dep.star", "double")
 
-g = ‸make_garden("home")  #@ def: host/v1/garden.stari:137:5 #@ hover: def make_garden(name: str, *, season: Season = ...) -> Garden
+g = ‸make_garden("home")  #@ def: host/v1/garden.stari:149:5 #@ hover: def make_garden(name: str, *, season: Season = ...) -> Garden
 #@ hover: New_garden returns an empty garden.
 g2 = ‸Garden  #@ def: host/v1/garden.stari:10:7
 #@ hover: class Garden(Labeled)
@@ -313,10 +325,10 @@ spec = g.‸spec  #@ hover: (field) Garden.spec: GardenSpec | None
 #@ hover: Accepts `GardenSpec | GardenSpecDict | None` on assignment.
 #@ hover: The desired state of the garden.
 #@ hover: [`GardenSpec`](file://
-#@ def: host/v1/garden.stari:14:9 #@ typedef: host/v1/garden.stari:22:7
+#@ def: host/v1/garden.stari:14:9 #@ typedef: host/v1/garden.stari:34:7
 g.‸spec = {"beds": [{"name": "a", "plants": [{"kind": "basil"}]}]}  #@ hover: (field) Garden.spec: GardenSpec | GardenSpecDict | None
 #@ hover!: Accepts
-g.spec = {"‸beds": []}  #@ hover: (key) GardenSpecDict["beds"]: list[Bed | BedDict] #@ def: host/v1/garden.stari:37:5
+g.spec = {"‸beds": []}  #@ hover: (key) GardenSpecDict["beds"]: list[Bed | BedDict] #@ def: host/v1/garden.stari:49:5
 #@ hover: The beds of the garden.
 g.spec = {"beds": [{"name": "a", "plants": [{"kind": "‸basil"}]}]}
 #@ complete: tomato, basil, mint, carrot #@ complete!: spring
@@ -345,7 +357,7 @@ def tend(g: Garden):
     if spec != None:
         beds = spec.beds
         if beds != None:
-            for ‸b in beds:  #@ typedef: host/v1/garden.stari:46:7 #@ hover: b: Bed
+            for ‸b in beds:  #@ typedef: host/v1/garden.stari:58:7 #@ hover: b: Bed
                 water(b, liters = 2.0)
                 water(b, ‸liters = 1.0)  #@ def: app/lib/util.star:14:19 #@ hover: (parameter) liters: float
 
@@ -358,7 +370,7 @@ w = ‸bed  #@ refs: app/lib/util.star:5:5, app/main.star:4:26, app/main.star:55
 v: ‸Garden = make_garden("v")  #@ def: host/v1/garden.stari:10:7 #@ hover: class Garden(Labeled)
 
 def soil(t: Garden["spec.beds[].‸soil"]) -> None:  #@ hover: type Garden["spec.beds[].soil"] = Soil
-    #@ def: host/v1/garden.stari:56:9
+    #@ def: host/v1/garden.stari:68:9
     pass
 
 q = g‸.spek  #@ diag: does not have field 'spek' (did you mean 'spec'?)
@@ -367,6 +379,21 @@ a = ‸Bed  #@ norename: interface file
 b2 = ‸ctx  #@ norename: predeclared
 c = ‸len  #@ norename: built-in
 owner = g.metadata.‸get("x-owner")  #@ complete: get, items, keys, values, name #@ hover: (method) def Metadata.get(key: object, default: object = ..., /) -> Any
+-- app/c13.star --
+load("@host//api.stari", "Garden")
+BedType = Garden.‸type("spec.beds[]")  #@ def: host/v1/garden.stari:23:9 #@ refs: host/v1/garden.stari:23:9, app/c13.star:2:18, app/c13.star:6:12
+#@ hover: (method) def Garden.type(path: Literal["spec", "spec.beds[]", "spec.beds[].soil"]) -> Callable[..., Any]
+#@ hover: Type returns the constructor of the type at a path. #@ hover: A path within a garden.
+g = Garden.named(‸"home")  #@ sig: named(name: str) -> Garden #@ param: name: str
+t = Garden.type("‸spec")
+#@ complete: spec, spec.beds[], spec.beds[].soil #@ complete!: status
+u = Garden.‸named  #@ hover: (method) def Garden.named(name: str) -> Garden #@ def: host/v1/garden.stari:31:9
+#@ hover: Named returns the garden of that name.
+v: Any = Garden‸.typ("spec")  #@ diag: does not have field 'typ' (did you mean 'type'?) #@ fix: Change to type
+-- app/c14.star --
+load("@host//api.stari", "Garden")
+x = Garden.‸
+#@ anydiags: yes #@ complete: type, named #@ complete!: spec, status, metadata #@ detail(named): def named(name: str) -> Garden
 -- app/c12.star --
 load("@host//api.stari", "Garden")
 g = Garden()

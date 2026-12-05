@@ -324,6 +324,8 @@ Trigger characters: `.` `"` `'` `/` `=` space `:` `-` `(` `@`.
 - **After `.`.** The fields and methods of the receiver's type:
   - records, dict shapes, and application types (through
     `HasFieldNames`);
+  - the class fields (static methods) of a record's class, after its
+    name, such as `Garden.`;
   - the built-in methods of `str`, `bytes`, `list`, `dict` and `set`.
 
   The detail is the read type. If the receiver's type isn't known

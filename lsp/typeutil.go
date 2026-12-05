@@ -295,9 +295,13 @@ func namedTypes(t types.Type) []types.Type {
 	return out
 }
 
-// typeName returns the name of a named type, or "".
+// typeName returns the name of a named type, or "". The class of a
+// record (the type of the value of its name) has the record's name,
+// so that its static methods are named like Garden.type.
 func typeName(t types.Type) string {
 	switch t := t.(type) {
+	case *types.ClassType:
+		return typeName(t.InstanceType())
 	case *types.Record:
 		return t.Name()
 	case *types.DictShape:

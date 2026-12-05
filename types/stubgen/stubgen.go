@@ -358,6 +358,23 @@ func (w *writer) record(name string, r *types.Record, doc string) {
 		}
 		members = append(members, buf.String())
 	}
+	// Members of the class value: static methods.
+	for _, f := range r.OwnClassFields() {
+		path := name + "." + f.Name
+		c, ok := f.Type.(types.CallableType)
+		if !ok {
+			w.errorf(path, "cannot express the non-callable class field of type %s (only static methods)", f.Type)
+			continue
+		}
+		mdoc := docOfCallable(c)
+		if mdoc == "" {
+			mdoc = types.CleanDocstring(f.Doc)
+		}
+		var buf bytes.Buffer
+		buf.WriteString("    @staticmethod\n")
+		w.signature(&buf, "    ", f.Name, path, c, mdoc, false)
+		members = append(members, buf.String())
+	}
 	if len(members) == 0 {
 		members = append(members, "    ...\n")
 	}

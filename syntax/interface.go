@@ -137,7 +137,7 @@ func (p *parser) checkInterfaceClass(class *ClassStmt) {
 		case *DefStmt:
 			for _, d := range stmt.Decorators {
 				if !isPropertyDecorator(d) {
-					p.in.errorf(d.At, "the only permitted decorators are @property, @name.setter, and @overload")
+					p.in.errorf(d.At, "the only permitted decorators are @property, @name.setter, @overload, @staticmethod, and @classmethod")
 				}
 			}
 			p.checkInterfaceDef(stmt)
@@ -152,7 +152,11 @@ func (p *parser) checkInterfaceClass(class *ClassStmt) {
 func isPropertyDecorator(d *Decorator) bool {
 	switch x := d.X.(type) {
 	case *Ident:
-		return x.Name == "property" || x.Name == "overload"
+		switch x.Name {
+		case "property", "overload", "staticmethod", "classmethod":
+			return true
+		}
+		return false
 	case *DotExpr:
 		_, ok := x.X.(*Ident)
 		return ok && x.Name.Name == "setter"

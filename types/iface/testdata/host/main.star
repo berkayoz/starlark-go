@@ -10,3 +10,5 @@ d: ProbeDict = {"name": "b"}
 w: Weird = {"a-b": 1}
 emit(ctx.widget, kind = "widget")
 emit(probe)
+ItemType = Widget.type("spec.items[]")
+named: Widget = Widget.named("w")

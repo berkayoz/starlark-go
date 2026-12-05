@@ -126,6 +126,29 @@ func TestHostInterface(t *testing.T) {
 		t.Errorf("Widget.size has type %s", got)
 	}
 
+	// Static methods and class methods are members of the class.
+	if got := fmt.Sprint(widget.Class().FieldNames()); got != "[type named]" {
+		t.Errorf("Widget class fields = %s", got)
+	}
+	if widget.FieldByName("type") != nil || widget.FieldByName("named") != nil {
+		t.Errorf("Widget's class fields are also fields of its instances")
+	}
+	if strings.Contains(types.Signature(widget.ConstructorType()), "type") {
+		t.Errorf("Widget's constructor %s has a class field as a parameter", types.Signature(widget.ConstructorType()))
+	}
+	typ := widget.ClassFieldByName("type")
+	if d, ok := typ.Type.(*types.DocumentedCallable); !ok || d.ParamDoc("path") != "A path within a widget." ||
+		types.Signature(d) != `(path: Literal["spec", "spec.items[]"]) -> Callable[..., Any]` || typ.Pos.Line != 68 ||
+		widget.Class().FieldDoc("type") != typ.Doc || !strings.HasPrefix(typ.Doc, "Type returns") {
+		t.Errorf("Widget.type = %+v (%s)", typ, types.Signature(typ.Type.(types.CallableType)))
+	}
+	if got := types.Signature(widget.ClassFieldByName("named").Type.(types.CallableType)); got != "(name: str) -> Widget" {
+		t.Errorf("Widget.named has signature %s", got)
+	}
+	if got := widget.Class().FieldPosition("named"); got.Line != 76 {
+		t.Errorf("Widget.named declared at %v", got)
+	}
+
 	// An explicit constructor.
 	item := types.Nullary(m.ExportConstructor("Item")).(*types.Record)
 	if got, want := types.Signature(item.ConstructorType()), "(name: str, *, color: [str]) -> Item"; got != want {
@@ -161,7 +184,7 @@ func TestHostInterface(t *testing.T) {
 	if !ok || mp.ParamDoc("probe") != "A probe to copy." || !strings.HasPrefix(mp.Doc(), "Make_probe makes a probe.") {
 		t.Errorf("make_probe has type %v", m.ExportType("make_probe"))
 	}
-	if got := m.ExportPosition("make_probe"); got.Line != 84 {
+	if got := m.ExportPosition("make_probe"); got.Line != 95 {
 		t.Errorf("make_probe declared at %v", got)
 	}
 	if m.ExportType("DEFAULT_PORT") != types.Int || m.ExportDoc("DEFAULT_PORT") != "The default port." {
@@ -196,6 +219,9 @@ func TestHostCheck(t *testing.T) {
 		`testdata/host/bad.star:8:20: in call to 'make_probe()', parameter 'kind' got value of type 'Literal["udp"]', want 'Literal["exec", "http", "tcp"]'`,
 		`testdata/host/bad.star:9:30: dict literal of type 'ProbeDict' has unknown key "knd" (did you mean "kind"?)`,
 		`testdata/host/bad.star:10:18: in call to 'emit()', parameter 'kind' got value of type 'Literal["widgets"]', want 'Literal["probe", "widget"]'`,
+		`testdata/host/bad.star:11:7: 'Widget' of type 'type[Widget]' does not have field 'typ' (did you mean 'type'?)`,
+		`testdata/host/bad.star:12:13: in call to 'Widget.type()', parameter 'path' got value of type 'Literal["status"]', want 'Literal["spec", "spec.items[]"]'`,
+		`testdata/host/bad.star:13:14: 'Widget.named()' got unexpected keyword argument: cls`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("errors:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

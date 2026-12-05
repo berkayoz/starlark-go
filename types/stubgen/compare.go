@@ -29,8 +29,10 @@ func (d Difference) String() string { return d.Path + ": " + d.Msg }
 //
 //   - records have the same name, doc, supertypes, and fields (in
 //     order), and each field has the same read and assign types,
-//     required, read-only and method flags, and doc; and their
-//     constructors have the same signature;
+//     required, read-only and method flags, and doc; their
+//     constructors have the same signature; and they have the same
+//     class fields (static methods; see [types.Record.AddClassField]),
+//     with the same signatures and docs;
 //   - dict shapes have the same name, doc, and keys, and each key
 //     has the same type, required flag, and doc;
 //   - callables have the same signature (parameter names and kinds,
@@ -235,6 +237,32 @@ func (c *comparer) compareRecord(path string, g, l *types.Record) {
 		}
 	}
 	c.compareCallable(path+".__init__", g.ConstructorType(), l.ConstructorType(), g.ExplicitConstructor() != nil)
+
+	// Class fields (static methods).
+	gnames, lnames = fieldNames(g.ClassFields()), fieldNames(l.ClassFields())
+	if !slices.Equal(gnames, lnames) {
+		c.diff(path, "has static methods %v in Go, but %v in the interface file", gnames, lnames)
+	}
+	for _, gf := range g.ClassFields() {
+		fpath := path + "." + gf.Name
+		lf := l.ClassFieldByName(gf.Name)
+		if lf == nil {
+			continue // reported above
+		}
+		gc, ok1 := gf.Type.(types.CallableType)
+		lc, ok2 := lf.Type.(types.CallableType)
+		if !ok1 || !ok2 {
+			c.compareTypes(fpath, "", gf.Type, lf.Type)
+			continue
+		}
+		gdoc := gf.Doc
+		if d := types.DocOf(gc); d != "" {
+			gdoc = d
+		}
+		c.compareCallable(fpath, gc, lc, false)
+		c.compareDoc(fpath, gdoc, stripArgs(types.DocOf(lc), gc))
+		c.compareParamDocs(fpath, gc, lc)
+	}
 }
 
 func not(b bool) string {
