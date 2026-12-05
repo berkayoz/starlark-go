@@ -495,10 +495,14 @@ func (p *Package) Repos() []string {
 // "@name", if it resolves to exactly that file (see
 // [Package.RepoDefault]). It returns "" if no label applies.
 //
-// Label does not consult the file system. A caller that does may
-// shorten the label further, by [Package.RepoLabel] or by dropping
-// its extension, when the shorter label loads the same file (see
-// [go.starlark.net/types/iface.Candidates]).
+// Label does not consult the file system, and keeps the extension of
+// name: given x.star it writes x.star, and given x.stari it writes
+// x.stari. A caller that does consult the file system chooses which
+// file to name: the editor names the source file x.star of a module,
+// and drops the extension of an interface file x.stari that has no
+// x.star beside it (see [go.starlark.net/types/iface.Candidates]). It
+// may also replace the label by "@name" when that loads the same file
+// (see [Package.RepoLabel]).
 func (p *Package) Label(from, name string) string {
 	if repo := p.RepoLabel(from, name); repo != "" {
 		return repo

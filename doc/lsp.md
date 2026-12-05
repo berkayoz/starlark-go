@@ -196,19 +196,35 @@ file name as follows, given the package of the loading file:
   doesn't exist, a load cycle, or a symbol that the module doesn't
   export is a diagnostic at the load statement.
 
-Auto-import and label completion write labels the same way:
+Every label the editor writes (label completion and auto-import)
+must also load at run time, where interface files don't exist. So it
+writes labels the same way:
 
-- they choose the shortest label for the file, with `//` preferred
-  among labels of equal length;
-- they drop the extension when the label still resolves to the same
-  file;
-- they write `@name` alone when the package has a `repoDefault` and
-  `@name` loads the same file. They never write a short form that
-  doesn't resolve, or that loads another file.
+- a module with a source file `x.star` is written `x.star`, with its
+  extension, even when an interface file `x.stari` beside it is the
+  file the editor loads;
+- a module with only an interface file `x.stari` is a native module,
+  which the host implements itself (as a C extension of Python has
+  only a `.pyi` stub). It is written without an extension, `x`. A
+  `.stari` label is never written;
+- `@name` alone is written when the package has a `repoDefault` and
+  `@name` loads the same file;
+- among the labels for the file, the shortest is chosen, with `//`
+  preferred among labels of equal length.
 
-`Package.Label` (package `lsp/project`) writes labels the same way,
-without consulting the file system: it writes `@name` alone only if
-that label resolves to exactly the file (`Package.RepoLabel`).
+It never writes a label that doesn't resolve, or that loads another
+file. This follows Bazel and Buck2, whose labels always name files
+with their extension; a module that exists only as a stub has no file
+to name, so its label names the module, as a Python import does. The
+resolver still accepts labels without an extension and `.stari`
+labels, and interface files load each other with `.stari` labels.
+
+`Package.Label` (package `lsp/project`) chooses among the labels the
+same way, without consulting the file system: it keeps the extension
+of the file name it is given, and writes `@name` alone only if that
+label resolves to exactly the file (`Package.RepoLabel`). The editor,
+which reads the file system, chooses which file to name and drops
+`.stari`.
 
 ## Predeclared environments and interface files
 
@@ -371,10 +387,12 @@ Trigger characters: `.` `"` `'` `/` `=` space `:` `-` `(` `@`.
   variants for lists and mappings, one segment at a time.
 - **Load labels.** The repositories (`//`, `@name//`, and `@name`
   alone if its `repoDefault` file exists), then the directories and
-  Starlark files under the typed directory. `x.star` and `x.stari` are
-  one module (a label naming `x.star` loads `x.stari`), so when both
-  exist only `x.star` is offered; it is also the label that loads at
-  run time. An interface file with no `.star` beside it is offered.
+  Starlark files under the typed directory, written as in
+  [Load labels](#load-labels). `x.star` and `x.stari` are one module
+  (a label naming `x.star` loads `x.stari`), so when both exist only
+  `x.star` is offered; it is also the label that loads at run time.
+  An interface file `x.stari` with no `.star` beside it is offered as
+  `x`.
 - **Load symbols.** The names the module exports, with their types,
   also in an empty string (`load("//x.star", "‸")`).
 - **Auto-import.** Names exported by the modules reachable from the
@@ -384,7 +402,8 @@ Trigger characters: `.` `"` `'` `/` `=` space `:` `-` `(` `@`.
   `additionalTextEdits` that do one of two things:
   - add the name to an existing `load` of that module;
   - add a new `load` statement after the others, or at the top after
-    the module docstring.
+    the module docstring, with a label written as in
+    [Load labels](#load-labels).
 - **Type names** inside annotations.
 
 Code being typed often doesn't parse: `x.` has no field name, `f(a,`

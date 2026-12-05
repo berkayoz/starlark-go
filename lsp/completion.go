@@ -718,30 +718,13 @@ func (s *server) reachableModules(snap *snapshot, from string, pkg *project.Pack
 	var out []reachable
 	byLabel := make(map[string]bool)
 	for _, name := range files {
-		label := pkg.Label(from, name)
-		if label == "" {
+		// x.star and x.stari are one module, listed once, as x.stari,
+		// the file that the editor loads for it.
+		if strings.HasSuffix(name, ".star") && snap.exists(name+"i") {
 			continue
 		}
-		// Drop the extension if the label still resolves to the file.
-		ext := filepath.Ext(label)
-		short := strings.TrimSuffix(label, ext)
-		if target, err := pkg.Resolve(from, short); err == nil {
-			for _, cand := range iface.Candidates(target) {
-				if snap.exists(cand) {
-					if cand == name {
-						label = short
-					}
-					break
-				}
-			}
-		}
-		// A label naming only a repository, if it loads the file.
-		if repo := repoLabel(snap, pkg, from, name); repo != "" {
-			label = repo
-		}
-		// A .star file shadowed by its interface file is not
-		// separately loadable.
-		if strings.HasSuffix(name, ".star") && snap.exists(name+"i") {
+		label := writtenLabel(snap, pkg, from, name)
+		if label == "" {
 			continue
 		}
 		if byLabel[label] {
@@ -751,6 +734,41 @@ func (s *server) reachableModules(snap *snapshot, from string, pkg *project.Pack
 		out = append(out, reachable{name, label})
 	}
 	return out
+}
+
+// writtenLabel returns the label that the editor writes to load the
+// named file from a file of the package (from), or "":
+//
+//   - "@name" alone, if it loads the file (see [repoLabel]);
+//   - otherwise the label that [project.Package.Label] gives for the
+//     module's source file x.star, with its extension, even if the
+//     file loaded is the interface file x.stari beside it, since the
+//     host loads x.star at run time;
+//   - for an interface file x.stari with no x.star beside it, a native
+//     module that the host implements itself, that label without the
+//     extension: x. Interface files are editor-only, so a .stari label
+//     is never written.
+func writtenLabel(snap *snapshot, pkg *project.Package, from, name string) string {
+	if repo := repoLabel(snap, pkg, from, name); repo != "" {
+		return repo
+	}
+	file, stub := name, false
+	if base, ok := strings.CutSuffix(name, iface.Ext); ok {
+		if snap.exists(base + ".star") {
+			file = base + ".star"
+		} else {
+			stub = true
+		}
+	}
+	label := pkg.Label(from, file)
+	if label == "" || !stub {
+		return label
+	}
+	short := strings.TrimSuffix(label, iface.Ext)
+	if target, err := pkg.Resolve(from, short); err != nil || existingCandidate(snap, target) != name {
+		return ""
+	}
+	return short
 }
 
 // repoLabel returns the label "@name" naming only a repository (see
@@ -889,13 +907,21 @@ func (c *completer) completeLabel(typed string) {
 		if strings.HasPrefix(name, ".") || !isStarlark(name) || filepath.Join(dir, name) == c.a.name {
 			continue
 		}
-		// x.star and x.stari are one module: a label naming x.star
-		// loads x.stari if it exists (see iface.Candidates). Offer
-		// only x.star, the label that also loads at run time.
-		if impl, ok := strings.CutSuffix(name, "i"); ok && strings.HasSuffix(name, iface.Ext) && slices.Contains(files, impl) {
-			continue
+		// Labels are written as in writtenLabel. x.star and x.stari
+		// are one module: a label naming x.star loads x.stari if it
+		// exists (see iface.Candidates). Offer only x.star, the label
+		// that also loads at run time. An interface file x.stari with
+		// no x.star beside it is a native module: offer x, which
+		// loads x.stari first. Interface files are editor-only, so
+		// never offer a .stari label.
+		module := name
+		if base, ok := strings.CutSuffix(name, iface.Ext); ok {
+			if slices.Contains(files, base+".star") {
+				continue
+			}
+			module = base
 		}
-		label := prefix + dirPart + name
+		label := prefix + dirPart + module
 		c.add(label, protocol.CompletionItemKindModule, "", "", start, label, "0")
 	}
 }

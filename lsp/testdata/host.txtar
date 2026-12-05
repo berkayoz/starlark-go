@@ -497,6 +497,28 @@ def ph() -> int: ...
 -- app/c27.star --
 load("//lib/‸
 #@ anydiags: yes #@ complete: //lib/soil.star, //lib/util.star, //lib/more.star #@ complete!: //lib/soil.stari
+-- app/mods/a.star --
+def alpha_fn():
+    return 1
+-- app/mods/b.stari --
+def beta_fn() -> int: ...
+-- app/mods/c.star --
+def gamma_fn():
+    return 3
+-- app/mods/c.stari --
+def gamma_fn() -> int: ...
+-- app/c28.star --
+load("//mods/‸
+#@ anydiags: yes #@ complete: //mods/a.star, //mods/b, //mods/c.star #@ complete!: //mods/a, //mods/b.stari, //mods/c, //mods/c.stari #@ insert(//mods/b): //mods/b
+-- app/c29.star --
+x = alpha_‸
+#@ anydiags: yes #@ import(alpha_fn): load("//mods/a.star", "alpha_fn") #@ detail(alpha_fn): load from //mods/a.star
+y = beta_‸
+#@ import(beta_fn): load("//mods/b", "beta_fn") #@ detail(beta_fn): load from //mods/b
+z = gamma_‸
+#@ import(gamma_fn): load("//mods/c.star", "gamma_fn") #@ detail(gamma_fn): load from //mods/c.star
+w = doub‸
+#@ import(double): load("@dep", "double")
 -- app/c12.star --
 load("@host//api.stari", "Garden")
 g = Garden()
@@ -540,7 +562,7 @@ x = g.spec.beds[0].pl‸
 #@ complete: plants, name
 -- app/c7.star --
 load("@host//‸
-#@ anydiags: yes #@ complete: @host//api.stari, @host//common.stari, @host//garden.stari
+#@ anydiags: yes #@ complete: @host//api, @host//common, @host//garden #@ complete!: @host//api.stari, @host//common.stari, @host//garden.stari
 -- app/c8.star --
 load("//‸
 #@ anydiags: yes #@ complete: //lib/, //main.star
