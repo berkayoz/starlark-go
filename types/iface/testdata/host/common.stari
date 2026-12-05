@@ -1,0 +1,10 @@
+"""Common types of the made-up host."""
+
+type Quantity = int | str
+"""A quantity: a number, or a string with a unit, such as "10Mi"."""
+
+class Labeled:
+    """Labeled is the base of objects with labels."""
+
+    labels: dict[str, str]
+    """The labels of the object."""

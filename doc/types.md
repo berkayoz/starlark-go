@@ -162,8 +162,8 @@ error.
 
 The value of a record's name, such as `Probe`, has the type
 `type[Probe]`: it is a callable whose keyword-only parameters are the
-fields (other than methods and non-identifiers) of their assignment
-types, mandatory if required, and whose result is the record. So
+fields (other than methods, read-only fields, and non-identifiers) of
+their assignment types, mandatory if required, and whose result is the record. So
 `Probe(name = "x", httpGet = {"path": "/"})` is checked, and a missing
 required field is an error ("'Probe()' missing 1 required argument:
 name"). An explicit constructor signature may replace the derived one.
@@ -217,6 +217,147 @@ is an error that suggests the nearest name: "type 'Probe' has no field
 "httpGt" in path "httpGt" (did you mean "httpGet"?)". Field names
 containing `.` or `[` cannot be used in paths. (`types.PathType`
 computes path types for any type.)
+
+## Interface files
+
+An *interface file* (by convention, with the extension `.stari`) is
+a declaration-only Starlark file, like Python's `.pyi` stub files
+and TypeScript's `.d.ts` files. It describes the static types of a
+module, or of a predeclared environment: the names it declares, their
+types, and the types (records, dict shapes, and aliases) they denote.
+Interface files are never executed; they are parsed with the option
+`syntax.FileOptions.InterfaceFile`, which implies the type syntax,
+and loaded by package `go.starlark.net/types/iface`. Package
+`go.starlark.net/types/stubgen` writes them from Go types.
+
+An interface file may contain only:
+
+- a module docstring, and a docstring after any declaration;
+- `load` statements, which load types and names from other modules
+  and interface files;
+- `type` alias statements;
+- declarations without a value, `NAME: T`;
+- `def` statements whose body is a docstring, `...`, or both, with full
+  annotations, `*`, `*args`, `**kwargs`, and (unlike other Starlark
+  files) `/`, after the positional-only parameters, as in Python. A
+  default value is `...` or a constant;
+- `class` statements, which declare records and dict shapes (below);
+- aliases `NAME = OTHER`, which give `NAME` the type of `OTHER`, and the
+  type it denotes, if any. Since loaded names are local to a file, as
+  in any Starlark file, this is how an interface file re-exports a
+  loaded name: `load("api.stari", _Probe = "Probe")` then
+  `Probe = _Probe`;
+- the functional form of a dict shape, `NAME = TypedDict("NAME", {...})`.
+
+`Literal`, `TypedDict`, `Required`, and `NotRequired` are available
+without loading them (`types.InterfaceUniverse`), as are `set` and the
+other universal names. The parser reports any other statement as an
+error ("interface files may contain only declarations, not an if
+statement").
+
+Unlike other files, the declarations of an interface file may refer
+to each other in any order: type aliases, classes, and aliases are
+evaluated on demand. Only a true cycle (`type A = B; type B = A`, or a
+path type of a class within its own declaration) is an error.
+
+### Records
+
+A class whose bases are not dict shapes declares a record. Its bases
+are its supertypes (such as `Mapping[str, Any]`, or other records,
+whose fields it inherits). Following `.pyi` conventions:
+
+```python
+class Probe(Mapping[str, Any]):
+    """Probe describes a health check."""
+
+    name: Required[str]
+    """The name of the probe."""
+
+    initialDelaySeconds: int | None
+    """Seconds after the container starts before the probe runs."""
+
+    @property
+    def httpGet(self) -> HTTPGetAction | None:
+        """The HTTP request to perform."""
+    @httpGet.setter
+    def httpGet(self, value: HTTPGetAction | HTTPGetActionDict | None) -> None: ...
+
+    @property
+    def uid(self) -> str:
+        """The unique ID, assigned by the host."""
+
+    @overload
+    def __getitem__(self, key: Literal["failure-threshold"]) -> int | None:
+        """A key that is not an identifier."""
+    @overload
+    def __setitem__(self, key: Literal["failure-threshold"], value: int | None) -> None: ...
+
+    def describe(self, verbose: bool = ...) -> str:
+        """Describe returns a description of the probe."""
+```
+
+- A plain annotated field, `name: T`, has the same read and assignment
+  type. The docstring after it documents it, as pyright supports.
+- `Required[T]` marks a required field (a mandatory parameter of the
+  constructor), as PEP 655 does for `TypedDict`. A property's result
+  may also be `Required[T]`.
+- A `@property` without a setter is a read-only field. With a setter,
+  `@name.setter`, whose second parameter has the assignment type, it
+  is a field whose assignment type may differ from its read type, as
+  pyright treats asymmetric properties.
+- A field whose name is not an identifier is declared by an
+  `@overload` of `__getitem__` whose key parameter has a single
+  literal type, with optionally a matching `@overload` of
+  `__setitem__`, as Python type checkers model key-specific index
+  types. Without `__setitem__`, the field is read-only.
+- Any other `def` is a method, documented by its docstring. Its first
+  parameter, `self`, has no annotation.
+- The constructor is derived from the fields (see Records above);
+  `def __init__(self, ...)` declares an explicit one.
+
+### Dict shapes
+
+A class whose bases are `TypedDict` or other dict shapes declares a
+dict shape, as in Python:
+
+```python
+class ProbeDict(TypedDict, total=False):
+    name: Required[str]
+    initialDelaySeconds: int | None
+
+Weird = TypedDict("Weird", {"a-b": int, "c.d": str}, total=False)
+"""Keys that are not identifiers need the functional form."""
+```
+
+Keys are required unless `total=False`; `Required[T]` and
+`NotRequired[T]` override this for a key. A dict shape inherits the
+keys of its bases, and may not redeclare them.
+
+### Docstrings
+
+Docstrings are cleaned as by Python's `inspect.cleandoc`
+(`types.CleanDocstring`). A function's parameters are documented by a
+Google-style `Args:` section of its docstring (`types.DocstringParams`),
+which tools show per parameter.
+
+### Loading
+
+`iface.Loader` loads interface files and Starlark files statically,
+with their dependencies, and caches the results by a hash of their
+contents, options, environment, and dependencies (`iface.Cache`), so
+that a file is parsed and checked again only when it or one of its
+dependencies changes. When a load label resolves to both `x.star` and
+`x.stari` (or has no extension), the interface file defines the
+module's static types, as `.pyi` files do over `.py` files.
+`Loader.For(file)` is a `types.Loader` for `starlark.FileProgramLoader`.
+An `iface.Env` is a static predeclared environment, typically the
+exports of an interface file: its names, their types, and the type
+constructors they denote, which may be used in annotations.
+`iface.Check` resolves and checks a file in such an environment
+without executing anything. Every declaration keeps its position, for
+go-to-definition: `Module.ExportPosition`, the `Position` of records,
+dict shapes, aliases and documented callables, and the `Pos` of fields
+and keys.
 
 ## Static checking
 
@@ -486,6 +627,19 @@ implementation (see `starlark/builtin_signatures.go`).
   per-parameter doc strings, and position. `types.HasReadOnlyFields`
   marks fields that may not be assigned, and `types.HasDictShape`
   names a record's dict-shape companion.
+- Package `go.starlark.net/types/iface` loads interface files and
+  checks Starlark files statically (see Interface files above):
+  `iface.Loader` (fields `Resolve`, `ReadFile`, `Env`, `Options`,
+  `Strict`, `Cache`; methods `Load(name)` and `For(from)`),
+  `iface.Module` (a `types.LoadableModule`, with `ExportDoc`,
+  `ExportPosition`, `ExportBinding`, `Errors`), `iface.Env`,
+  `iface.NewEnv`, `iface.Check`, `iface.Cache`, `iface.FileOptions`.
+- Package `go.starlark.net/types/stubgen` writes interface files from
+  Go types (`stubgen.Write` of a `stubgen.Module` of `stubgen.Entry`
+  values, with a `stubgen.Resolver` for the types of other modules),
+  and compares Go types with those loaded from interface files
+  (`stubgen.Compare`, `stubgen.CompareModule`), like mypy's stubtest.
+  A type that an interface file cannot express is an error.
 - `starlark.NewTypedBuiltin(name, fn, t)` creates a built-in function
   with the declared callable type `t` (which may be a
   `types.DocumentedCallable`), which static checking uses for
@@ -542,5 +696,6 @@ implementation (see `starlark/builtin_signatures.go`).
 - Compiled programs containing application-defined types cannot be
   serialized by `Program.Write`. (Literal types can be; records and
   dict shapes cannot.)
-- Literal types, records, dict shapes, path types, and expected-type
-  (bidirectional) inference are Go extensions; Bazel has none of them.
+- Literal types, records, dict shapes, path types, expected-type
+  (bidirectional) inference, and interface files are Go extensions;
+  Bazel has none of them.

@@ -26,7 +26,7 @@ func TestRecordAPI(t *testing.T) {
 		t.Errorf("ChildRec.id = %+v, want inherited required int", f)
 	}
 	if got, want := types.Signature(probeT.ConstructorType()),
-		"(*, name: str, initialDelaySeconds: [int | None], httpGet: [HTTPGetAction | HTTPGetActionDict | None], kind: [Literal[\"exec\", \"http\", \"tcp\"] | None], uid: [str]) -> Probe"; got != want {
+		"(*, name: str, initialDelaySeconds: [int | None], httpGet: [HTTPGetAction | HTTPGetActionDict | None], kind: [Literal[\"exec\", \"http\", \"tcp\"] | None]) -> Probe"; got != want {
 		t.Errorf("Probe constructor = %s, want %s", got, want)
 	}
 	if got := probeT.Class().String(); got != "type[Probe]" {

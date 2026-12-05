@@ -46,7 +46,8 @@ func (opts *FileOptions) Parse(filename string, src any, mode Mode) (f *File, er
 	if err != nil {
 		return nil, err
 	}
-	in.typeSyntax = opts.TypeSyntax
+	in.typeSyntax = opts.typeSyntax()
+	in.interfaceFile = opts.InterfaceFile
 	p := parser{options: opts, in: in}
 	defer p.in.recover(&err)
 
@@ -54,6 +55,9 @@ func (opts *FileOptions) Parse(filename string, src any, mode Mode) (f *File, er
 	f = p.parseFile()
 	if f != nil {
 		f.Path = filename
+	}
+	if opts.InterfaceFile {
+		p.checkInterfaceFile(f)
 	}
 	p.assignComments(f)
 	return f, nil
@@ -80,7 +84,8 @@ func (opts *FileOptions) ParseCompoundStmt(filename string, readline func() ([]b
 		return nil, err
 	}
 
-	in.typeSyntax = opts.TypeSyntax
+	in.typeSyntax = opts.typeSyntax()
+	in.interfaceFile = opts.InterfaceFile
 	p := parser{options: opts, in: in}
 	defer p.in.recover(&err)
 
@@ -119,7 +124,8 @@ func (opts *FileOptions) ParseExpr(filename string, src any, mode Mode) (expr Ex
 	if err != nil {
 		return nil, err
 	}
-	in.typeSyntax = opts.TypeSyntax
+	in.typeSyntax = opts.typeSyntax()
+	in.interfaceFile = opts.InterfaceFile
 	p := parser{options: opts, in: in}
 	defer p.in.recover(&err)
 
@@ -194,6 +200,14 @@ func (p *parser) parseFile() *File {
 }
 
 func (p *parser) parseStmt(stmts []Stmt) []Stmt {
+	if p.options.InterfaceFile {
+		switch p.tok {
+		case AT:
+			return append(stmts, p.parseDecoratedDefStmt())
+		case CLASS:
+			return append(stmts, p.parseClassStmt())
+		}
+	}
 	if p.tok == DEF {
 		return append(stmts, p.parseDefStmt())
 	} else if p.tok == IF {
@@ -220,7 +234,7 @@ func (p *parser) parseDefStmt() Stmt {
 		p.checkTypeSyntax(p.tokval.pos)
 		arrow = p.nextToken()
 		resultType = p.parseTypeExprWithFallback()
-	} else if p.tok == MINUS && !p.options.TypeSyntax {
+	} else if p.tok == MINUS && !p.options.typeSyntax() {
 		// Without type syntax, '->' scans as MINUS GT.
 		p.checkTypeSyntax(p.tokval.pos)
 	}
@@ -240,9 +254,71 @@ func (p *parser) parseDefStmt() Stmt {
 	}
 }
 
+// decorated_def_stmt = decorator {decorator} def_stmt .
+// decorator = '@' IDENT {'.' IDENT} NEWLINE .
+func (p *parser) parseDecoratedDefStmt() Stmt {
+	var decorators []*Decorator
+	for p.tok == AT {
+		at := p.nextToken()
+		var x Expr = p.parseIdent()
+		for p.tok == DOT {
+			dot := p.nextToken()
+			name := p.parseIdent()
+			x = &DotExpr{X: x, Dot: dot, NamePos: name.NamePos, Name: name}
+		}
+		p.consume(NEWLINE)
+		decorators = append(decorators, &Decorator{At: at, X: x})
+	}
+	if p.tok != DEF {
+		p.in.errorf(p.tokval.pos, "got %#v after decorator, want def", p.tok)
+	}
+	def := p.parseDefStmt().(*DefStmt)
+	def.Decorators = decorators
+	return def
+}
+
+// class_stmt = CLASS IDENT ['(' [base {',' base} [',']] ')'] ':' suite .
+// base = type_expr | IDENT '=' test .
+func (p *parser) parseClassStmt() Stmt {
+	classpos := p.nextToken() // consume CLASS
+	id := p.parseIdent()
+	var lparen, rparen Position
+	var bases []Expr
+	if p.tok == LPAREN {
+		lparen = p.nextToken()
+		for p.tok != RPAREN && p.tok != EOF {
+			x := p.parseTypeExprWithFallback()
+			if p.tok == EQ {
+				// keyword = value
+				if _, ok := x.(*Ident); !ok {
+					p.in.errorf(p.in.pos, "keyword argument must have form name=expr")
+				}
+				eq := p.nextToken()
+				x = &BinaryExpr{X: x, OpPos: eq, Op: EQ, Y: p.parseTest()}
+			}
+			bases = append(bases, x)
+			if p.tok != COMMA {
+				break
+			}
+			p.nextToken()
+		}
+		rparen = p.consume(RPAREN)
+	}
+	p.consume(COLON)
+	body := p.parseSuite()
+	return &ClassStmt{
+		Class:  classpos,
+		Name:   id,
+		Lparen: lparen,
+		Bases:  bases,
+		Rparen: rparen,
+		Body:   body,
+	}
+}
+
 // checkTypeSyntax reports an error at pos if type syntax is not enabled.
 func (p *parser) checkTypeSyntax(pos Position) {
-	if !p.options.TypeSyntax {
+	if !p.options.typeSyntax() {
 		p.in.error(pos, "type annotations are disallowed")
 	}
 }
@@ -695,6 +771,7 @@ func (p *parser) consume(t Token) Position {
 //	| STAR
 //	| STAR IDENT
 //	| STARSTAR IDENT
+//	| SLASH                (interface files only)
 //
 // parseParams parses a parameter list.  The resulting expressions are of the form:
 //
@@ -703,6 +780,7 @@ func (p *parser) consume(t Token) Position {
 //	*Unary{Op: STAR}                                *
 //	*Unary{Op: STAR, X: *Ident}                     *args
 //	*Unary{Op: STARSTAR, X: *Ident}                 **kwargs
+//	*Unary{Op: SLASH}                               /  (interface files only)
 //
 // If def is set, the parameters belong to a def statement and
 // may have type annotations; types is either nil or parallel to params.
@@ -724,6 +802,15 @@ func (p *parser) parseParams(def bool) (params, types []Expr) {
 		}
 		if p.tok == RPAREN {
 			break
+		}
+
+		// / (interface files only): the preceding parameters
+		// are positional-only.
+		if def && p.tok == SLASH && p.options.InterfaceFile {
+			pos := p.nextToken()
+			params = append(params, &UnaryExpr{OpPos: pos, Op: SLASH})
+			types = append(types, nil)
+			continue
 		}
 
 		// * or *args or **kwargs
@@ -1017,10 +1104,45 @@ func (p *parser) parseCallSuffix(fn Expr) Expr {
 	if p.tok == RPAREN {
 		rparen = p.nextToken()
 	} else {
-		args = p.parseArgs()
+		if id, ok := fn.(*Ident); ok && id.Name == "TypedDict" && p.options.InterfaceFile {
+			args = p.parseTypedDictArgs()
+		} else {
+			args = p.parseArgs()
+		}
 		rparen = p.consume(RPAREN)
 	}
 	return &CallExpr{Fn: fn, Lparen: lparen, Args: args, Rparen: rparen}
+}
+
+// parseTypedDictArgs parses the arguments of the functional form of
+// TypedDict in an interface file, whose dict argument maps string
+// keys to type expressions:
+//
+//	TypedDict(STRING ',' type_dict {',' IDENT '=' test} [','])
+func (p *parser) parseTypedDictArgs() []Expr {
+	var args []Expr
+	for p.tok != RPAREN && p.tok != EOF {
+		if len(args) > 0 {
+			p.consume(COMMA)
+			if p.tok == RPAREN {
+				break
+			}
+		}
+		switch p.tok {
+		case LBRACE:
+			saved := p.insideTypeExpr
+			p.insideTypeExpr = true
+			args = append(args, p.parseTypeArg())
+			p.insideTypeExpr = saved
+		case IDENT:
+			id := p.parseIdent()
+			eq := p.consume(EQ)
+			args = append(args, &BinaryExpr{X: id, OpPos: eq, Op: EQ, Y: p.parseTest()})
+		default:
+			args = append(args, p.parseTest())
+		}
+	}
+	return args
 }
 
 // parseArgs parses a list of actual parameter values (arguments).
@@ -1166,7 +1288,7 @@ func (p *parser) parsePrimary() Expr {
 		return &IsInstanceExpr{IsInstance: pos, Lparen: lparen, X: x, Type: typ, Rparen: rparen}
 
 	case ELLIPSIS:
-		if !p.insideTypeExpr {
+		if !p.insideTypeExpr && !p.options.InterfaceFile {
 			p.in.error(p.tokval.pos, "ellipsis ('...') is not allowed outside type expressions")
 		}
 		pos := p.nextToken()

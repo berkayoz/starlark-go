@@ -80,6 +80,7 @@ const (
 	STARSTAR      // **
 	ARROW         // ->  (type syntax only)
 	ELLIPSIS      // ... (type syntax only)
+	AT            // @   (interface files only)
 
 	// Keywords
 	AND
@@ -132,7 +133,7 @@ func (tok Token) String() string { return tokenNames[tok] }
 // GoString is like String but quotes punctuation tokens.
 // Use Sprintf("%#v", tok) when constructing error messages.
 func (tok Token) GoString() string {
-	if tok >= PLUS && tok <= ELLIPSIS {
+	if tok >= PLUS && tok <= AT {
 		return "'" + tokenNames[tok] + "'"
 	}
 	return tokenNames[tok]
@@ -191,6 +192,7 @@ var tokenNames = [...]string{
 	STARSTAR:      "**",
 	ARROW:         "->",
 	ELLIPSIS:      "...",
+	AT:            "@",
 	AND:           "and",
 	BREAK:         "break",
 	CONTINUE:      "continue",
@@ -302,6 +304,7 @@ type scanner struct {
 	lineStart      bool      // after NEWLINE; convert spaces to indentation tokens
 	keepComments   bool      // accumulate comments in slice
 	typeSyntax     bool      // recognize type syntax tokens (->, ..., cast, isinstance)
+	interfaceFile  bool      // recognize interface file tokens (@)
 	lineComments   []Comment // list of full line comments (if keepComments)
 	suffixComments []Comment // list of suffix comments (if keepComments)
 
@@ -885,6 +888,10 @@ start:
 		return STAR
 	}
 
+	if c == '@' && sc.interfaceFile {
+		sc.readRune()
+		return AT
+	}
 	sc.errorf(sc.pos, "unexpected input character %#q", c)
 	panic("unreachable")
 }

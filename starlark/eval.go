@@ -451,6 +451,9 @@ func FileProgramLoader(f *syntax.File, predeclared StringDict, loader types.Load
 }
 
 func fileProgram(f *syntax.File, isPredeclared func(string) bool, tmodule *typesModule) (*Program, error) {
+	if f.Options.InterfaceFile {
+		return nil, fmt.Errorf("%s: an interface file cannot be executed", f.Path)
+	}
 	if err := resolve.File(f, isPredeclared, isUniversalFunc(f.Options)); err != nil {
 		return nil, err
 	}

@@ -552,7 +552,7 @@ func (d *typeDecoder) ctor() Constructor {
 		if !evaluatesToType(root) {
 			d.fail("generic type alias %s does not evaluate to a type", name)
 		}
-		return &compositeConstructor{name, arity, root}
+		return &compositeConstructor{name: name, arity: arity, root: root}
 	case 'z':
 		name := d.str()
 		if name == "struct" {

@@ -1,0 +1,145 @@
+# Tests of errors in interface files. Each chunk is an interface file.
+# The file //dep.stari declares: class Dep, a dict shape DepDict,
+# type DepAlias = int, and x: int.
+
+class C:
+    x: int
+    x: str ### `duplicate field 'x' in class 'C'`
+---
+class C:
+    @x.setter
+    def x(self, v: int) -> None: ... ### `setter of 'x' must follow its @property`
+---
+class C:
+    @property
+    def x(self) -> int: ...
+    @x.setter
+    def x(self, v: int) -> None: ...
+    @x.setter
+    def x(self, v: str) -> None: ... ### `property 'x' already has a setter`
+---
+class C:
+    @property
+    def x(self) -> int: ...
+    @x.setter
+    def y(self, v: int) -> None: ... ### `setter of property 'x' must be named 'x'`
+---
+class C:
+    @property
+    def x(self, y: int) -> int: ... ### `property 'x' must have only the parameter 'self'`
+---
+class C:
+    def m() -> int: ... ### `method 'm' must have a 'self' parameter`
+---
+class C:
+    def m(*args) -> int: ... ### `the first parameter of method 'm' must be 'self'`
+---
+class C:
+    def m(self: C) -> int: ... ### `the 'self' parameter of method 'm' must not have a type annotation`
+---
+class C(Undefined): ### `undefined: Undefined`
+    x: int
+---
+class C(total=False):
+    x: int
+class D(TypedDict, foo=1): ... ### `unexpected keyword 'foo' \(want total\)`
+---
+class C(TypedDict, total=1): ### `the value of total must be True or False`
+    x: int
+---
+class C(TypedDict):
+    def m(self) -> None: ... ### `a TypedDict class cannot have methods`
+---
+class C(TypedDict):
+    x: int
+class D(C):
+    x: str ### `duplicate key 'x' in TypedDict 'D'`
+---
+class R:
+    x: int
+class D(TypedDict, R): ### `a TypedDict class may have only TypedDict and dict shapes as bases, not R`
+    y: int
+---
+# A class with a dict shape base is a dict shape.
+class R(DepDict):
+    y: int
+load("//dep.stari", "DepDict")
+x: R["a"]
+---
+load("//dep.stari", "DepDict")
+type S = DepDict
+class R(S): ### `record class 'R' cannot have a dict shape \(DepDict\) as a base`
+    y: int
+---
+class R(Mapping[str, int], foo=1): ### `unexpected keyword 'foo' in record class 'R'`
+    y: int
+---
+x: Required[int] ### `Required\[\] may be used only in the declaration of a field`
+---
+x: TypedDict ### `TypedDict may be used only as the base of a class`
+---
+class C:
+    x: Required[int, str] ### `Required\[\] accepts exactly 1 argument but got 2`
+---
+class C:
+    x: C["x"] ### `class 'C' cannot be used here, within its own declaration`
+---
+type A = B
+type B = A ### `type alias 'A' refers to itself`
+---
+W = TypedDict("V", {"a": int}) ### `the name of TypedDict "V" must match the name of its variable, 'W'`
+---
+W = TypedDict({"a": int}) ### `unexpected argument to TypedDict`
+---
+W = TypedDict("W", {"a": int, "a": str}) ### `duplicate key "a" in TypedDict 'W'`
+---
+X = TypedDict ### `TypedDict cannot be aliased`
+---
+load("//dep.stari", "Dep", "Nope") ### `module '//dep.stari' does not contain symbol 'Nope'`
+---
+load("//nope.stari", "Dep") ### `cannot load //nope.stari: file not found`
+---
+load("//dep.stari", "Dep")
+x: Dep["y"] ### `type 'Dep' has no field "y" in path "y"`
+---
+load("//dep.stari", "Dep")
+class E(Dep):
+    """E extends Dep."""
+    y: Dep["x"]
+---
+# Forward references, of type aliases and classes, are permitted.
+x: A
+type A = B | C
+type B = C["y"]
+class C:
+    y: list[D] | None
+D = TypedDict("D", {"z": A})
+---
+# Cycles of loads are errors.
+load("//cycle1.stari", "x") ### `cannot load //cycle1.stari: cycle in load graph: cycle1.stari -> cycle2.stari -> cycle1.stari`
+---
+class C:
+    @overload
+    def m(self) -> int: ... ### `@overload is permitted only on __getitem__ and __setitem__`
+---
+class C:
+    @overload
+    def __getitem__(self, key: str) -> int: ... ### `__getitem__ must have the parameters \(self, key: Literal\["name"\]\)`
+---
+class C:
+    @overload
+    def __setitem__(self, key: Literal["a-b"], value: int) -> None: ... ### `__setitem__ of key "a-b" must follow its __getitem__`
+---
+class C:
+    @overload
+    def __getitem__(self, key: Literal["a-b"]) -> int: ...
+    @overload
+    def __getitem__(self, key: Literal["a-b"]) -> str: ... ### `duplicate field 'a-b' in class 'C'`
+---
+def f(a, /, b, *, c: int) -> None: ...
+def g(/, a) -> None: ... ### `/ parameter must follow at least one parameter`
+def h(a, *, b, /) -> None: ... ### `/ parameter must precede \* and \*\* parameters`
+def i(a, /, b, /) -> None: ... ### `multiple / parameters not allowed`
+---
+X = Y
+Y = X ### `'X' refers to itself`

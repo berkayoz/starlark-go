@@ -1445,7 +1445,7 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 		}
 		f.returns[stmt] = true
 
-	case *syntax.LoadStmt, *syntax.TypeAliasStmt, *syntax.VarStmt, *syntax.BranchStmt:
+	case *syntax.LoadStmt, *syntax.TypeAliasStmt, *syntax.VarStmt, *syntax.BranchStmt, *syntax.ClassStmt:
 		// Don't descend into children.
 	}
 }

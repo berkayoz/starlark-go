@@ -83,6 +83,14 @@ type tagger struct {
 
 	// bindings of type aliases not yet defined
 	pendingAliases map[*resolve.Binding]bool
+
+	// docstrings that follow top-level statements
+	docAfter map[syntax.Stmt]string
+
+	// Interface files only (see interface.go):
+	iface       bool
+	decls       map[*resolve.Binding]*decl       // declarations of type constructors
+	classByCtor map[Constructor]*resolve.Binding // the classes declared by the file
 }
 
 func (tg *tagger) errorf(pos syntax.Position, format string, args ...any) {
@@ -106,10 +114,17 @@ func (tg *tagger) errorfTyped(pos syntax.Position, format string, args ...any) {
 // Errors are recorded in the table; see [Table.Errors].
 func Tag(file *syntax.File, module Module, loader Loader) *Table {
 	tg := newTagger(module, loader)
-	for _, stmt := range file.Stmts {
+	tg.docAfter = make(map[syntax.Stmt]string)
+	for i, stmt := range file.Stmts {
 		if alias, ok := stmt.(*syntax.TypeAliasStmt); ok {
 			tg.pendingAliases[canonical(binding(alias.Name))] = true
 		}
+		if doc := docAfter(file.Stmts, i); doc != "" {
+			tg.docAfter[stmt] = doc
+		}
+	}
+	if file.Options.InterfaceFile {
+		tg.prepareInterface(file.Stmts)
 	}
 	tg.stmts(file.Stmts)
 
@@ -185,6 +200,16 @@ func (tg *tagger) resolveConstructor(id *syntax.Ident) Constructor {
 	if c := tg.module.TypeConstructor(cb.Scope, id.Name); c != nil {
 		return c
 	}
+	if d := tg.decls[cb]; d != nil {
+		// In an interface file, a type alias may be used before
+		// its declaration.
+		if d.state == declInProgress {
+			tg.errorf(id.NamePos, "type alias '%s' refers to itself", id.Name)
+			return nil
+		}
+		tg.declare(d)
+		return tg.table.Constructor(cb)
+	}
 	if cb.Scope == resolve.Global && tg.pendingAliases[cb] {
 		// A type alias used before its definition (or recursively).
 		tg.errorf(id.NamePos, "name '%s' is not defined", id.Name)
@@ -217,6 +242,9 @@ func (tg *tagger) term(e syntax.Expr, typeParams map[*resolve.Binding]int) Term 
 	case *syntax.TypeApplyExpr:
 		ctor := tg.resolveConstructor(e.Fn)
 		if ctor == nil {
+			return Any
+		}
+		if tg.iface && !tg.completeClass(e.Fn.NamePos, ctor) {
 			return Any
 		}
 		args := make([]Term, len(e.Args))
@@ -341,11 +369,17 @@ func (tg *tagger) funcType(def *syntax.DefStmt, fn *resolve.Function) (*GeneralC
 		result     = Any
 		starParam  *syntax.UnaryExpr
 		numPosOrKw int
+		numPosOnly int
 	)
 	for i, param := range def.Params {
 		annot := annots[i]
 		switch param := param.(type) {
 		case *syntax.UnaryExpr:
+			if param.Op == syntax.SLASH {
+				// (interface files only)
+				numPosOnly = len(names)
+				continue
+			}
 			if param.Op == syntax.STAR {
 				starParam = param
 				if param.X != nil {
@@ -380,7 +414,7 @@ func (tg *tagger) funcType(def *syntax.DefStmt, fn *resolve.Function) (*GeneralC
 	if def.ResultType != nil {
 		result = tg.typ(def.ResultType)
 	}
-	return NewCallable(names, types, 0, numPosOrKw, mandatory, varargs, kwargs, result), annots
+	return NewCallable(names, types, numPosOnly, numPosOrKw, mandatory, varargs, kwargs, result), annots
 }
 
 // setIdentType records the declared type of the binding of id,
@@ -448,6 +482,11 @@ func (tg *tagger) stmts(stmts []syntax.Stmt) {
 func (tg *tagger) stmt(stmt syntax.Stmt) {
 	switch stmt := stmt.(type) {
 	case *syntax.AssignStmt:
+		if tg.iface {
+			// The parser permits only x = y and x = TypedDict(...).
+			tg.declare(tg.decls[canonical(binding(stmt.LHS.(*syntax.Ident)))])
+			return
+		}
 		if stmt.Type != nil {
 			tg.setUsesTypeSyntax()
 			t := tg.typ(stmt.Type)
@@ -464,11 +503,15 @@ func (tg *tagger) stmt(stmt syntax.Stmt) {
 		fn := stmt.Function.(*resolve.Function)
 		tg.funcs = append(tg.funcs, fn)
 		var annots []Type
-		if stmt.HasTypeAnnotations() {
+		if stmt.HasTypeAnnotations() || tg.iface {
 			var t *GeneralCallable
 			t, annots = tg.funcType(stmt, fn)
 			if !tg.errorIfTypeAlreadySet(stmt.Def, stmt.Name, true) {
-				tg.table.setDeclaredType(binding(stmt.Name), t)
+				var declared Type = t
+				if tg.iface {
+					declared = documentDef(stmt, stmt.Name.Name, t)
+				}
+				tg.table.setDeclaredType(binding(stmt.Name), declared)
 			}
 			tg.table.funcTypes[fn] = t
 			tg.setUsesTypeSyntax()
@@ -482,25 +525,20 @@ func (tg *tagger) stmt(stmt syntax.Stmt) {
 		tg.funcs = tg.funcs[:len(tg.funcs)-1]
 
 	case *syntax.LoadStmt:
-		tg.load(stmt)
+		if !tg.iface { // (already tagged by prepareInterface)
+			tg.load(stmt)
+		}
 
 	case *syntax.TypeAliasStmt:
-		tg.setUsesTypeSyntax()
-		name := stmt.Name.Name
-		var ctor Constructor
-		if len(stmt.Params) == 0 {
-			ctor = WrapType(name, tg.typ(stmt.Value))
+		if tg.iface {
+			tg.declare(tg.decls[canonical(binding(stmt.Name))])
 		} else {
-			typeParams := make(map[*resolve.Binding]int)
-			for i, param := range stmt.Params {
-				typeParams[canonical(binding(param))] = i
-			}
-			root := tg.typeOrOpenTerm(stmt.Value, typeParams)
-			ctor = &compositeConstructor{name, len(stmt.Params), root}
+			tg.typeAlias(stmt)
 		}
-		tg.setIdentType(stmt.TypePos, stmt.Name, TypeT, false)
-		tg.setConstructor(stmt.TypePos, stmt.Name, ctor)
-		delete(tg.pendingAliases, canonical(binding(stmt.Name)))
+
+	case *syntax.ClassStmt:
+		// (Only in interface files.)
+		tg.declare(tg.decls[canonical(binding(stmt.Name))])
 
 	case *syntax.VarStmt:
 		t := tg.typ(stmt.Type)
@@ -532,6 +570,27 @@ func (tg *tagger) stmt(stmt syntax.Stmt) {
 	case *syntax.BranchStmt:
 		// no-op
 	}
+}
+
+// typeAlias tags a type alias statement.
+func (tg *tagger) typeAlias(stmt *syntax.TypeAliasStmt) {
+	tg.setUsesTypeSyntax()
+	name := stmt.Name.Name
+	doc := tg.docAfter[stmt]
+	var ctor Constructor
+	if len(stmt.Params) == 0 {
+		ctor = &wrappedType{name: name, t: tg.typ(stmt.Value), doc: doc, pos: stmt.Name.NamePos}
+	} else {
+		typeParams := make(map[*resolve.Binding]int)
+		for i, param := range stmt.Params {
+			typeParams[canonical(binding(param))] = i
+		}
+		root := tg.typeOrOpenTerm(stmt.Value, typeParams)
+		ctor = &compositeConstructor{name: name, arity: len(stmt.Params), root: root, doc: doc, pos: stmt.Name.NamePos}
+	}
+	tg.setIdentType(stmt.TypePos, stmt.Name, TypeT, false)
+	tg.setConstructor(stmt.TypePos, stmt.Name, ctor)
+	delete(tg.pendingAliases, canonical(binding(stmt.Name)))
 }
 
 // lhs visits the subexpressions of an assignment target.

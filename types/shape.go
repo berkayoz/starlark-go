@@ -47,6 +47,7 @@ type DictShape struct {
 	pos  syntax.Position
 	keys []*ShapeKey
 
+	class  *ClassType
 	frozen atomic.Bool
 	once   sync.Once
 	d      shapeDerived
@@ -57,7 +58,7 @@ type shapeDerived struct {
 	names    []string // sorted key names
 	values   Type     // union of the value types
 	required []string // names of required keys, in declaration order
-	class    *ClassType
+	ctor     CallableType
 }
 
 var (
@@ -79,7 +80,9 @@ var (
 // NewDictShape returns a new dict shape of the specified name, with no
 // keys. Complete it with the Set and Add methods before use.
 func NewDictShape(name string) *DictShape {
-	return &DictShape{name: name}
+	s := &DictShape{name: name}
+	s.class = &ClassType{of: s}
+	return s
 }
 
 func (s *DictShape) checkMutable() {
@@ -148,7 +151,7 @@ func (s *DictShape) derived() *shapeDerived {
 		}
 		c := NewCallable(names, types, 0, 0, mandatory, nil, nil, s)
 		ctor := Document(c, CallableDoc{Name: s.name, Doc: s.doc, ParamDocs: docs, Pos: s.pos})
-		d.class = &ClassType{of: s, ctor: ctor}
+		d.ctor = ctor
 	})
 	return &s.d
 }
@@ -195,7 +198,12 @@ func (s *DictShape) ValueType() Type { return s.derived().values }
 // that takes the keys (those that are identifiers) as keyword-only
 // arguments and returns a dict of this shape, and that may also be
 // used as a type.
-func (s *DictShape) Class() *ClassType { return s.derived().class }
+//
+// Like [Record.Class], it may be called before the shape is complete.
+func (s *DictShape) Class() *ClassType { return s.class }
+
+// ConstructorType returns the type of a call of the shape's name.
+func (s *DictShape) ConstructorType() CallableType { return s.derived().ctor }
 
 // mappingOfObject is the supertype of every dict shape.
 var mappingOfObject = Mapping(Str, Object)

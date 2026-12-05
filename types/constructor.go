@@ -291,9 +291,13 @@ type compositeConstructor struct {
 	name  string
 	arity int
 	root  Term
+	doc   string
+	pos   syntax.Position
 }
 
-func (c *compositeConstructor) String() string { return c.name }
+func (c *compositeConstructor) String() string            { return c.name }
+func (c *compositeConstructor) Doc() string               { return c.doc }
+func (c *compositeConstructor) Position() syntax.Position { return c.pos }
 func (c *compositeConstructor) Apply(args []Term) (Type, error) {
 	if len(args) == 0 && c.arity != 0 {
 		args = make([]Term, c.arity)
@@ -325,15 +329,21 @@ func plural(n int) string {
 
 // WrapType returns a nullary constructor for the specified type.
 func WrapType(name string, t Type) Constructor {
-	return &wrappedType{name, t}
+	return &wrappedType{name: name, t: t}
 }
 
+// A wrappedType is the constructor of a non-generic type alias, or
+// one created by [WrapType].
 type wrappedType struct {
 	name string
 	t    Type
+	doc  string
+	pos  syntax.Position
 }
 
-func (w *wrappedType) String() string { return w.name }
+func (w *wrappedType) String() string            { return w.name }
+func (w *wrappedType) Doc() string               { return w.doc }
+func (w *wrappedType) Position() syntax.Position { return w.pos }
 func (w *wrappedType) Apply(args []Term) (Type, error) {
 	if len(args) > 0 {
 		return nil, fmt.Errorf("'%s' does not accept arguments", w.name)

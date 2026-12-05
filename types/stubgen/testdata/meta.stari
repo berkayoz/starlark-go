@@ -1,0 +1,29 @@
+"""Metadata types."""
+
+type Phase = Literal["done", "pending", "running"]
+"""The phase of an object."""
+
+type Labels = dict[str, str]
+
+class Meta:
+    """Meta holds the metadata of an object.
+
+    It is common to all objects.
+    """
+
+    name: Required[str]
+    """The name."""
+
+    labels: Labels
+    """The labels."""
+
+    @property
+    def phase(self) -> Phase | None:
+        """The phase, set by the host."""
+
+class ConditionDict(TypedDict):
+    """A condition."""
+
+    type: str
+    status: Literal["False", "True", "Unknown"]
+    reason: NotRequired[str | None]

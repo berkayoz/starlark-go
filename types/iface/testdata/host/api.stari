@@ -1,0 +1,93 @@
+"""The API of a made-up host: widgets, and their probes."""
+
+load("//common.stari", "Labeled", _Quantity = "Quantity")
+
+Quantity = _Quantity
+
+type ProbeKind = Literal["http", "tcp", "exec"]
+"""The kind of a probe."""
+
+class Probe(Mapping[str, Any]):
+    """Probe describes a health check."""
+
+    name: Required[str]
+    """The name of the probe."""
+
+    initialDelaySeconds: int | None
+    """Seconds after the container starts before the probe runs."""
+
+    @property
+    def httpGet(self) -> HTTPGetAction | None:
+        """The HTTP request to perform."""
+    @httpGet.setter
+    def httpGet(self, value: HTTPGetAction | HTTPGetActionDict | None) -> None: ...
+
+    kind: ProbeKind | None
+
+    @property
+    def uid(self) -> str:
+        """The unique ID, assigned by the host."""
+
+    def describe(self, verbose: bool = False) -> str:
+        """Describe returns a description of the probe.
+
+        Args:
+          verbose: Whether to describe it in detail.
+        """
+
+class HTTPGetAction:
+    """HTTPGetAction describes an HTTP request."""
+
+    path: Required[str]
+    """The path to request."""
+
+    port: int | None
+    """The port."""
+
+class HTTPGetActionDict(TypedDict, total=False):
+    """The dict form of HTTPGetAction."""
+
+    path: Required[str]
+    port: int | None
+
+class ProbeDict(TypedDict, total=False):
+    name: Required[str]
+    initialDelaySeconds: int | None
+    httpGet: HTTPGetAction | HTTPGetActionDict | None
+    kind: ProbeKind | None
+
+Weird = TypedDict("Weird", {"a-b": int, "c.d": str}, total=False)
+
+class Widget(Labeled):
+    """A Widget has a spec."""
+
+    spec: WidgetSpec | None
+    size: Quantity | None
+
+class WidgetSpec:
+    items: list[Item] | None
+    probes: dict[str, Probe]
+
+class Item:
+    def __init__(self, name: str, *, color: str = ...) -> None:
+        """Creates an item."""
+
+    name: Required[str]
+    color: str
+
+type ItemName = Widget["spec.items[].name"]
+
+class Node:
+    children: list[Node]
+    parent: Node | None
+
+def make_probe(*, kind: ProbeKind, probe: Probe | ProbeDict | None = None) -> Probe:
+    """Make_probe makes a probe.
+
+    Args:
+      kind: The kind of probe.
+      probe: A probe to copy.
+    """
+
+DEFAULT_PORT: int
+"""The default port."""

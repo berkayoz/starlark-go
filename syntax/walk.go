@@ -41,6 +41,9 @@ func Walk(n Node, f func(Node) bool) {
 		Walk(n.RHS, f)
 
 	case *DefStmt:
+		for _, d := range n.Decorators {
+			Walk(d, f)
+		}
 		Walk(n.Name, f)
 		for _, tparam := range n.TypeParams {
 			Walk(tparam, f)
@@ -53,6 +56,16 @@ func Walk(n Node, f func(Node) bool) {
 		}
 		if n.ResultType != nil {
 			Walk(n.ResultType, f)
+		}
+		walkStmts(n.Body, f)
+
+	case *Decorator:
+		Walk(n.X, f)
+
+	case *ClassStmt:
+		Walk(n.Name, f)
+		for _, base := range n.Bases {
+			Walk(base, f)
 		}
 		walkStmts(n.Body, f)
 

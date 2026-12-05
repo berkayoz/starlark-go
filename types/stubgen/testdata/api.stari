@@ -1,0 +1,126 @@
+"""The API of a made-up host."""
+
+load("//meta.stari", "ConditionDict", "Phase", _Meta = "Meta")
+
+type Kind = Literal["exec", "http", "tcp"]
+"""The kind of a probe."""
+
+class Probe(Mapping[str, Any]):
+    """Probe describes a health check."""
+
+    meta: Required[Meta]
+    """The metadata."""
+
+    initialDelaySeconds: int | None
+    """Seconds after the container starts before the probe runs."""
+
+    @property
+    def httpGet(self) -> HTTPGetAction | None:
+        """The HTTP request to perform."""
+    @httpGet.setter
+    def httpGet(self, value: HTTPGetAction | HTTPGetActionDict | None) -> None: ...
+
+    kind: Kind | None
+
+    color: Literal["color000", "color001", "color002", "color003", "color004", "color005", "color006", "color007", "color008", "color009", "color010", "color011", "color012", "color013", "color014", "color015", "color016", "color017", "color018", "color019", "color020", "color021", "color022", "color023", "color024", "color025", "color026", "color027", "color028", "color029", "color030", "color031", "color032", "color033", "color034", "color035", "color036", "color037", "color038", "color039", "color040", "color041", "color042", "color043", "color044", "color045", "color046", "color047", "color048", "color049", "color050", "color051", "color052", "color053", "color054", "color055", "color056", "color057", "color058", "color059", "color060", "color061", "color062", "color063", "color064", "color065", "color066", "color067", "color068", "color069", "color070", "color071", "color072", "color073", "color074", "color075", "color076", "color077", "color078", "color079", "color080", "color081", "color082", "color083", "color084", "color085", "color086", "color087", "color088", "color089", "color090", "color091", "color092", "color093", "color094", "color095", "color096", "color097", "color098", "color099", "color100", "color101", "color102", "color103", "color104", "color105", "color106", "color107", "color108", "color109", "color110", "color111", "color112", "color113", "color114", "color115", "color116", "color117", "color118", "color119", "color120", "color121", "color122", "color123", "color124", "color125", "color126", "color127", "color128", "color129", "color130", "color131", "color132", "color133", "color134", "color135", "color136", "color137", "color138", "color139", "color140", "color141", "color142", "color143", "color144", "color145", "color146", "color147", "color148", "color149", "color150", "color151", "color152", "color153", "color154", "color155", "color156", "color157", "color158", "color159", "color160", "color161", "color162", "color163", "color164", "color165", "color166", "color167", "color168", "color169", "color170", "color171", "color172", "color173", "color174", "color175", "color176", "color177", "color178", "color179", "color180", "color181", "color182", "color183", "color184", "color185", "color186", "color187", "color188", "color189", "color190", "color191", "color192", "color193", "color194", "color195", "color196", "color197", "color198", "color199"]
+
+    @overload
+    def __getitem__(self, key: Literal["failure-threshold"]) -> int | None:
+        """A key that is not an identifier."""
+    @overload
+    def __setitem__(self, key: Literal["failure-threshold"], value: int | None) -> None: ...
+
+    @overload
+    def __getitem__(self, key: Literal["x-y"]) -> str: ...
+    @overload
+    def __setitem__(self, key: Literal["x-y"], value: int | str) -> None: ...
+
+    @overload
+    def __getitem__(self, key: Literal["z-z"]) -> int: ...
+
+    @property
+    def uid(self) -> str:
+        """Assigned by the host."""
+
+    conditions: list[ConditionDict]
+
+    def describe(self, verbose: bool = ..., *, indent: int = ...) -> str:
+        """Describe describes the probe.
+
+        Args:
+            verbose: Whether to say more.
+            indent: The indentation, in spaces.
+        """
+
+class ProbeDict(TypedDict, total=False):
+    meta: Required[Meta]
+    initialDelaySeconds: int | None
+    httpGet: HTTPGetAction | HTTPGetActionDict | None
+    kind: Kind | None
+
+class HTTPGetAction:
+    """HTTPGetAction describes an HTTP request."""
+
+    path: Required[str]
+    """The path to request."""
+
+    port: int | None
+    """The port."""
+
+class HTTPGetActionDict(TypedDict, total=False):
+    """The dict form of HTTPGetAction."""
+
+    path: Required[str]
+    """The path to request."""
+
+    port: int | None
+    """The port."""
+
+class Node(Meta):
+    children: list[Node]
+
+    parent: Node | None
+
+class Item:
+    def __init__(self, name: str, *, tags: Collection[str] = ...) -> None:
+        """Creates an item.
+
+        Args:
+            name: The name.
+        """
+
+    name: Required[str]
+
+    tags: set[str]
+
+Weird = TypedDict("Weird", {"a-b": int, "c.d": Required[str]}, total=False)
+"""Weird has keys that are not identifiers."""
+
+Meta = _Meta
+
+def make_probe(
+    src: Any,
+    /,
+    *args: str,
+    kind: Kind,
+    probe: Probe | ProbeDict | None = ...,
+    strict: bool = ...,
+    **kwargs: int,
+) -> Probe:
+    """Make_probe makes a probe.
+
+    Args:
+        kind: The kind of probe.
+        probe: A probe to copy.
+    """
+
+def on_change(_1: Probe, /) -> None: ...
+
+DEFAULT_PORT: int
+"""The default port."""
+
+callback: Callable[[str], bool] | None
+
+pair: tuple[int, Phase | None]
+
+ProbeType = Probe

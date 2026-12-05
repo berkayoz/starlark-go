@@ -95,6 +95,7 @@ type Record struct {
 	init   CallableType
 	shape  *DictShape
 
+	class  *ClassType
 	frozen atomic.Bool
 	once   sync.Once
 	d      recordDerived
@@ -108,7 +109,6 @@ type recordDerived struct {
 	indexable bool
 	settable  bool // some non-method field is not read-only
 	ctor      CallableType
-	class     *ClassType
 }
 
 var (
@@ -151,7 +151,9 @@ type HasDictShape interface {
 // NewRecord returns a new record type of the specified name, with no
 // fields. Complete it with the Set and Add methods before use.
 func NewRecord(name string) *Record {
-	return &Record{name: name}
+	r := &Record{name: name}
+	r.class = &ClassType{of: r}
+	return r
 }
 
 func (r *Record) checkMutable() {
@@ -250,7 +252,6 @@ func (r *Record) derived() *recordDerived {
 		if d.ctor == nil {
 			d.ctor = r.derivedConstructor(d.fields)
 		}
-		d.class = &ClassType{of: r, ctor: d.ctor}
 	})
 	return &r.d
 }
@@ -266,7 +267,7 @@ func (r *Record) derivedConstructor(fields []*RecordField) CallableType {
 		docs      = make(map[string]string)
 	)
 	for _, f := range fields {
-		if f.Method || !IsIdentifier(f.Name) {
+		if f.Method || f.ReadOnly || !IsIdentifier(f.Name) {
 			continue
 		}
 		names = append(names, f.Name)
@@ -304,15 +305,28 @@ func (r *Record) Indexable() bool { return r.derived().indexable }
 
 // ConstructorType returns the type of the record's constructor: by
 // default, a callable whose keyword-only parameters are the fields
-// (other than methods, and those whose names are not identifiers),
-// of their assignment types, mandatory if required, and whose result
-// is the record. [Record.SetConstructor] overrides it.
+// (other than methods, read-only fields, and those whose names are not
+// identifiers), of their assignment types, mandatory if required, and
+// whose result is the record. [Record.SetConstructor] overrides it.
 func (r *Record) ConstructorType() CallableType { return r.derived().ctor }
 
 // Class returns the type of the value of the record's name, such as a
 // predeclared or loaded symbol: a callable (see
 // [Record.ConstructorType]) that may also be used as a type.
-func (r *Record) Class() *ClassType { return r.derived().class }
+//
+// Unlike most methods, Class does not complete the record, so it
+// may be called before the record's fields are added.
+func (r *Record) Class() *ClassType { return r.class }
+
+// ExplicitConstructor returns the constructor signature set by
+// [Record.SetConstructor], or nil if the constructor is derived from
+// the fields.
+func (r *Record) ExplicitConstructor() CallableType { return r.init }
+
+// OwnFields returns the fields declared by the record itself, not
+// inherited from its supertypes, in order. The caller must not modify
+// the result.
+func (r *Record) OwnFields() []*RecordField { r.derived(); return r.own }
 
 // DictShape returns the record's dict-shape companion, or nil.
 func (r *Record) DictShape() *DictShape { return r.shape }
@@ -435,8 +449,10 @@ func applyPath(t Type, name string, args []Term) (Type, error) {
 // It is printed as type[Probe].
 type ClassType struct {
 	Base
-	of   Type
-	ctor CallableType
+	of interface {
+		Type
+		ConstructorType() CallableType
+	}
 }
 
 var (
@@ -448,11 +464,11 @@ var (
 func (c *ClassType) InstanceType() Type { return c.of }
 
 // ConstructorType returns the type of the call.
-func (c *ClassType) ConstructorType() CallableType { return c.ctor }
+func (c *ClassType) ConstructorType() CallableType { return c.of.ConstructorType() }
 
 func (c *ClassType) String() string { return "type[" + c.of.String() + "]" }
 func (c *ClassType) Supertypes(ctx Context) []Type {
-	return []Type{c.ctor, TypeT}
+	return []Type{c.ConstructorType(), TypeT}
 }
 func (c *ClassType) Doc() string               { return DocOf(c.of) }
 func (c *ClassType) Position() syntax.Position { return PositionOf(c.of) }

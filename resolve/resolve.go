@@ -575,6 +575,34 @@ func (r *resolver) stmt(stmt syntax.Stmt) {
 		stmt.Function = fn
 		r.function(fn, stmt.Def)
 
+	case *syntax.ClassStmt:
+		// Only in interface files (FileOptions.InterfaceFile).
+		if r.env != r.file {
+			r.errorf(stmt.Class, "class statement not at top level")
+		}
+		r.bind(stmt.Name)
+		for _, base := range stmt.Bases {
+			if kw, ok := base.(*syntax.BinaryExpr); ok && kw.Op == syntax.EQ {
+				r.expr(kw.Y)
+			} else {
+				r.typeExpr(base)
+			}
+		}
+		// The names declared in the class body (fields and methods)
+		// are not bound in any lexical block; they are fields of
+		// the class's type. Types within the body are resolved in
+		// the enclosing (file) block.
+		for _, member := range stmt.Body {
+			switch member := member.(type) {
+			case *syntax.VarStmt:
+				r.typeExpr(member.Type)
+			case *syntax.DefStmt:
+				r.method(member)
+			default:
+				r.stmt(member)
+			}
+		}
+
 	case *syntax.ForStmt:
 		if !r.options.TopLevelControl && r.container().function == nil {
 			r.errorf(stmt.For, "for loop not within a function")
@@ -639,6 +667,27 @@ func (r *resolver) stmt(stmt syntax.Stmt) {
 	default:
 		log.Panicf("unexpected stmt %T", stmt)
 	}
+}
+
+// method resolves a def statement within a class statement. Unlike
+// an ordinary def statement, it does not bind its name.
+func (r *resolver) method(def *syntax.DefStmt) {
+	for _, t := range def.ParamTypes {
+		if t != nil {
+			r.typeExpr(t)
+		}
+	}
+	if def.ResultType != nil {
+		r.typeExpr(def.ResultType)
+	}
+	fn := &Function{
+		Name:   def.Name.Name,
+		Pos:    def.Def,
+		Params: def.Params,
+		Body:   def.Body,
+	}
+	def.Function = fn
+	r.function(fn, def.Def)
 }
 
 func (r *resolver) assign(lhs syntax.Expr, isAugmented bool) {
@@ -858,7 +907,8 @@ func (r *resolver) expr(e syntax.Expr) {
 		r.errorf(e.IsInstance, "isinstance() is not yet supported")
 
 	case *syntax.Ellipsis:
-		// The parser permits '...' only within type expressions.
+		// The parser permits '...' only within type expressions,
+		// and in interface files.
 
 	case *syntax.TypeApplyExpr:
 		r.expr(e.Fn)
@@ -897,8 +947,9 @@ func (r *resolver) function(function *Function, pos syntax.Position) {
 	r.loops = 0
 
 	var seenOptional bool
-	var star *syntax.UnaryExpr // * or *args param
-	var starStar *syntax.Ident // **kwargs ident
+	var slash *syntax.UnaryExpr // / param (interface files only)
+	var star *syntax.UnaryExpr  // * or *args param
+	var starStar *syntax.Ident  // **kwargs ident
 	var numKwonlyParams int
 	for _, param := range function.Params {
 		switch param := param.(type) {
@@ -928,7 +979,18 @@ func (r *resolver) function(function *Function, pos syntax.Position) {
 			seenOptional = true
 
 		case *syntax.UnaryExpr:
-			// * or *args or **kwargs
+			// * or *args or **kwargs, or /
+			if param.Op == syntax.SLASH {
+				if slash != nil {
+					r.errorf(param.OpPos, "multiple / parameters not allowed")
+				} else if star != nil || starStar != nil {
+					r.errorf(param.OpPos, "/ parameter must precede * and ** parameters")
+				} else if param == function.Params[0] {
+					r.errorf(param.OpPos, "/ parameter must follow at least one parameter")
+				}
+				slash = param
+				continue
+			}
 			if param.Op == syntax.STAR {
 				if starStar != nil {
 					r.errorf(param.OpPos, "* parameter may not follow **%s", starStar.Name)

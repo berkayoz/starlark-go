@@ -4,7 +4,9 @@ Grammar of Starlark
 
 File = {Statement | newline} eof .
 
-Statement = DefStmt | IfStmt | ForStmt | WhileStmt | SimpleStmt .
+Statement = DefStmt | IfStmt | ForStmt | WhileStmt | SimpleStmt
+          | DecoratedDefStmt | ClassStmt     # interface files only
+          .
 
 DefStmt = 'def' identifier [TypeParams] '(' [Parameters [',']] ')' ['->' TypeExpr] ':' Suite .
 
@@ -15,10 +17,19 @@ Parameter = identifier [':' TypeExpr]
           | '*'
           | '*' identifier [':' TypeExpr]
           | '**' identifier [':' TypeExpr]
+          | '/'                              # interface files only
           .
 # NOTE: type annotations ([':' TypeExpr], ['->' TypeExpr], TypeParams)
 # are permitted only in def statements (not lambdas) and only
 # with the experimental FileOptions.TypeSyntax.
+
+# Interface files only (FileOptions.InterfaceFile), which also permit
+# '...' as an expression, and restrict the statements to declarations
+# (see doc/types.md):
+DecoratedDefStmt = Decorator {Decorator} DefStmt .
+Decorator = '@' identifier {'.' identifier} newline .
+ClassStmt = 'class' identifier ['(' [ClassBase {',' ClassBase} [',']] ')'] ':' Suite .
+ClassBase = TypeExpr | identifier '=' Test .
 
 IfStmt = 'if' Test ':' Suite {'elif' Test ':' Suite} ['else' ':' Suite] .
 

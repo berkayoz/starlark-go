@@ -100,6 +100,7 @@ func (*LoadStmt) stmt()      {}
 func (*ReturnStmt) stmt()    {}
 func (*VarStmt) stmt()       {}
 func (*TypeAliasStmt) stmt() {}
+func (*ClassStmt) stmt()     {}
 
 // An AssignStmt represents an assignment:
 //
@@ -152,6 +153,10 @@ type DefStmt struct {
 	ResultType Expr // may be nil
 
 	Function any // a *resolve.Function, set by resolver
+
+	// Decorators are the decorators of a method of a class
+	// statement (only in interface files): @property or @name.setter.
+	Decorators []*Decorator
 }
 
 func (x *DefStmt) Span() (start, end Position) {
@@ -179,6 +184,41 @@ func (x *DefStmt) ParamType(i int) Expr {
 		return nil
 	}
 	return x.ParamTypes[i]
+}
+
+// A Decorator represents a decorator of a def statement within a
+// class statement (only if FileOptions.InterfaceFile):
+//
+//	@property
+//	@name.setter
+type Decorator struct {
+	commentsRef
+	At Position
+	X  Expr // *Ident or *DotExpr
+}
+
+func (x *Decorator) Span() (start, end Position) {
+	_, end = x.X.Span()
+	return x.At, end
+}
+
+// A ClassStmt represents a class statement, which declares a record
+// or dict shape (only if FileOptions.InterfaceFile):
+//
+//	class Name(base, ..., keyword=value): body
+type ClassStmt struct {
+	commentsRef
+	Class  Position
+	Name   *Ident
+	Lparen Position // zero if there is no parenthesized list of bases
+	Bases  []Expr   // type expressions, and keyword arguments (*BinaryExpr{Op: EQ})
+	Rparen Position
+	Body   []Stmt
+}
+
+func (x *ClassStmt) Span() (start, end Position) {
+	_, end = x.Body[len(x.Body)-1].Span()
+	return x.Class, end
 }
 
 // A VarStmt represents a variable declaration with a type annotation

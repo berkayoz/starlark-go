@@ -73,6 +73,24 @@ type FileOptions struct {
 	DynamicTypeCheck     bool
 	CheckUntypedCalls    bool
 
+	// InterfaceFile marks the file as an interface file (by
+	// convention, with the extension .stari): a declaration-only
+	// file, like Python's .pyi stub files, that describes the static
+	// types of a module or of a predeclared environment. Interface
+	// files are never executed.
+	//
+	// InterfaceFile implies TypeSyntax and the resolution of type
+	// expressions (see [FileOptions.ResolveTypes]). It permits
+	// class statements of records and dict shapes, the decorators
+	// @property and @name.setter on their methods, and '...' as an
+	// expression (as the body of a def, or a default value). The
+	// parser rejects statements other than declarations: load
+	// statements, docstrings, var declarations (x: T), type alias
+	// statements, def statements whose body is a docstring or '...',
+	// class statements, and assignments of the forms x = y (an
+	// alias) and x = TypedDict(...). See doc/types.md.
+	InterfaceFile bool
+
 	// compiler
 	Recursion bool // disable recursion check for functions in this file
 }
@@ -81,7 +99,12 @@ type FileOptions struct {
 // should be resolved (and type annotations given meaning), which is
 // required for any form of type checking.
 func (opts *FileOptions) ResolveTypes() bool {
-	return opts.TypeSyntax && (opts.StaticTypeCheck || opts.DynamicTypeCheck)
+	return opts.InterfaceFile || opts.TypeSyntax && (opts.StaticTypeCheck || opts.DynamicTypeCheck)
+}
+
+// typeSyntax reports whether type syntax is enabled.
+func (opts *FileOptions) typeSyntax() bool {
+	return opts.TypeSyntax || opts.InterfaceFile
 }
 
 // tolerateInvalidTypes reports whether the parser should accept
