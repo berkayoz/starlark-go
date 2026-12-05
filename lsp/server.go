@@ -55,6 +55,7 @@ type server struct {
 	progressSeq int
 	watchID     string          // ID of the registration of watched files
 	watchKey    string          // the watchers registered
+	watching    bool            // the client accepted the watchers
 	loaded      map[string]bool // project files whose files were loaded
 
 	rebuild *rebuilder
@@ -181,6 +182,9 @@ func (s *server) handle(ctx context.Context, req *jsonrpc2.Request, reply jsonrp
 	if !ok {
 		reply(nil, jsonrpc2.Errorf(jsonrpc2.MethodNotFound, "method not supported: %s", req.Method))
 		return
+	}
+	if workspaceRequests[req.Method] {
+		s.refreshDisk()
 	}
 	// The request runs on the current snapshot, concurrently with
 	// later messages.
@@ -376,6 +380,7 @@ func (s *server) notify(ctx context.Context, method string, raw json.RawMessage)
 			return nil
 		}
 		s.session.Update(change{Overlays: map[string]*overlay{name: {Content: []byte(p.TextDocument.Text), Version: p.TextDocument.Version}}})
+		s.refreshDisk()
 		s.changed()
 	case protocol.MethodTextDocumentDidChange:
 		var p protocol.DidChangeTextDocumentParams
@@ -424,7 +429,9 @@ func (s *server) notify(ctx context.Context, method string, raw json.RawMessage)
 		s.clearDiagnostics(name)
 		s.changed()
 	case protocol.MethodTextDocumentDidSave:
-		// The contents are those of the overlay; nothing to do.
+		// The contents are those of the overlay, but saving may run
+		// tools that change other files.
+		s.refreshDisk()
 	case protocol.MethodWorkspaceDidChangeWatchedFiles:
 		var p protocol.DidChangeWatchedFilesParams
 		if err := json.Unmarshal(raw, &p); err != nil {
@@ -759,6 +766,41 @@ func (s *server) registerWatchers(snap *snapshot, projs []*project.File) {
 	if err != nil {
 		s.logf("registering file watchers: %v", err)
 	}
+	s.mu.Lock()
+	s.watching = err == nil
+	s.mu.Unlock()
+}
+
+// refreshDisk checks whether the files read from disk have changed,
+// if the client does not report changes to them. It is called on
+// events after which stale contents would be noticed: when a file is
+// opened or saved, and before requests about the whole workspace.
+func (s *server) refreshDisk() {
+	s.mu.Lock()
+	watching := s.watching
+	s.mu.Unlock()
+	if watching {
+		return
+	}
+	names := s.session.snapshot().staleDisk()
+	if len(names) == 0 {
+		return
+	}
+	var changes []protocol.FileEvent
+	for _, name := range names {
+		changes = append(changes, protocol.FileEvent{URI: pathToURI(name), Type: protocol.FileChangeTypeChanged})
+	}
+	s.filesChanged(changes)
+}
+
+// workspaceRequests are the requests about the whole workspace,
+// before which refreshDisk checks the files on disk.
+var workspaceRequests = map[string]bool{
+	protocol.MethodTextDocumentReferences:     true,
+	protocol.MethodTextDocumentRename:         true,
+	protocol.MethodTextDocumentPrepareRename:  true,
+	protocol.MethodWorkspaceSymbol:            true,
+	protocol.MethodCallHierarchyIncomingCalls: true,
 }
 
 // showMessage shows a message to the user.

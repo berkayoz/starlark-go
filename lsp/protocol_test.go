@@ -190,6 +190,30 @@ func TestProgressAndWatchers(t *testing.T) {
 	c.waitDiagnostics(a, 0)
 }
 
+// TestRefreshWithoutWatchers checks that, if the client does not
+// watch files, the server notices changes on disk when a file is
+// saved and before requests about the whole workspace.
+func TestRefreshWithoutWatchers(t *testing.T) {
+	dir := tempDir(t)
+	writeFiles(t, dir, []archiveFile{
+		{"a.star", ""},
+		{"b.star", "def old() -> None: pass\n"},
+	})
+	c := newClient(t, dir, clientOptions{})
+	a := filepath.Join(dir, "a.star")
+	c.open(a, "load(\"b.star\", \"old\", \"new\")\n")
+	c.waitDiagnostics(a, 1)
+
+	writeFiles(t, dir, []archiveFile{{"b.star", "def old() -> None: pass\ndef new() -> None: pass\n"}})
+	c.conn.Notify(protocol.MethodTextDocumentDidSave, map[string]any{"textDocument": map[string]any{"uri": pathToURI(a)}})
+	c.waitDiagnostics(a, 0)
+
+	writeFiles(t, dir, []archiveFile{{"b.star", "def new() -> None: pass\n"}})
+	var syms []protocol.SymbolInformation
+	c.call(protocol.MethodWorkspaceSymbol, map[string]any{"query": "new"}, &syms)
+	c.waitDiagnostics(a, 1)
+}
+
 func TestMultipleFolders(t *testing.T) {
 	one, two, three := tempDir(t), tempDir(t), tempDir(t)
 	writeFiles(t, one, []archiveFile{{"starlark-project.json", `{"version": 1, "packages": [{"root": "."}]}`}, {"one.star", "def alpha(): pass\n"}})

@@ -31,6 +31,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"go.starlark.net/lsp/project"
 	"go.starlark.net/syntax"
@@ -109,11 +110,15 @@ func (s *lspSession) Update(c change) *snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old := s.cur
+	// Requests on the old snapshot may still read files into it.
+	old.diskMu.Lock()
+	disk := maps.Clone(old.disk)
+	old.diskMu.Unlock()
 	next := &snapshot{
 		session:  s,
 		id:       old.id + 1,
 		overlays: maps.Clone(old.overlays),
-		disk:     maps.Clone(old.disk),
+		disk:     disk,
 		folders:  old.folders,
 		memo:     newMemo(),
 	}
@@ -239,6 +244,22 @@ type overlay struct {
 type diskFile struct {
 	content []byte
 	err     error
+	stamp   fileStamp // the file's state when it was read
+}
+
+// A fileStamp identifies a version of a file on disk.
+type fileStamp struct {
+	exists bool
+	size   int64
+	mod    time.Time
+}
+
+func statFile(name string) fileStamp {
+	fi, err := os.Stat(name)
+	if err != nil {
+		return fileStamp{}
+	}
+	return fileStamp{exists: true, size: fi.Size(), mod: fi.ModTime()}
 }
 
 type projectResult struct {
@@ -331,18 +352,37 @@ func (s *snapshot) ReadFile(name string) ([]byte, error) {
 	f := s.disk[name]
 	s.diskMu.Unlock()
 	if f == nil {
+		// Stat first: if the file changes while it is read, the
+		// stamp is out of date and staleDisk reports it.
+		stamp := statFile(name)
 		data, err := os.ReadFile(name)
 		if err == nil {
 			if fi, serr := os.Stat(name); serr == nil && fi.IsDir() {
 				data, err = nil, &fs.PathError{Op: "read", Path: name, Err: fs.ErrNotExist}
 			}
 		}
-		f = &diskFile{data, err}
+		f = &diskFile{data, err, stamp}
 		s.diskMu.Lock()
 		s.disk[name] = f
 		s.diskMu.Unlock()
 	}
 	return f.content, f.err
+}
+
+// staleDisk returns the names of the files read from disk that have
+// changed since (by size, modification time, or existence).
+func (s *snapshot) staleDisk() []string {
+	s.diskMu.Lock()
+	files := maps.Clone(s.disk)
+	s.diskMu.Unlock()
+	var names []string
+	for name, f := range files {
+		if st := statFile(name); st.exists != f.stamp.exists || st.size != f.stamp.size || !st.mod.Equal(f.stamp.mod) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 func (s *snapshot) exists(name string) bool {

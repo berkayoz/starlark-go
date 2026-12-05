@@ -531,6 +531,14 @@ The server:
     workspace, as relative patterns where the client supports them.
 
   It registers again when the set of watchers changes.
+
+  If the client can't register watchers, or rejects them, the server
+  checks the files it has read from disk itself. It compares their
+  size and modification time when a file is opened or saved, and
+  before references, rename and workspace symbols. A changed file is
+  handled as if the client had reported it, including starting the
+  rebuild command if the file matches its watch globs. Without
+  watchers, the server only notices files that it has read.
 - **Diagnostics.** Pushes them, or answers pulls
   (`textDocument/diagnostic`) and sends `workspace/diagnostic/refresh`.
 - **Configuration.** Reads the `starlark` section of
