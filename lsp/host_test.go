@@ -9,6 +9,8 @@ package lsp
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,6 +20,34 @@ import (
 	"go.starlark.net/lsp/host"
 	"go.starlark.net/lsp/protocol"
 )
+
+// TestMain lets the test binary act as a host command: with
+// STARLARK_LSP_TEST_HOST set, it prints the file starlark-host.json
+// of the directory named by its last argument, or fails if that file
+// says "fail".
+func TestMain(m *testing.M) {
+	if os.Getenv("STARLARK_LSP_TEST_HOST") != "" {
+		data, err := os.ReadFile(filepath.Join(os.Args[len(os.Args)-1], "starlark-host.json"))
+		if err != nil || strings.TrimSpace(string(data)) == "fail" {
+			fmt.Fprintln(os.Stderr, "starlark-host.json: cannot answer", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(data)
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// commandHost returns a host whose command is the test binary acting
+// as a host (see TestMain).
+func commandHost(t *testing.T) *host.Config {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("STARLARK_LSP_TEST_HOST", "1")
+	return &host.Config{Command: []string{exe, "-test.run=^$", "{dir}"}, Markers: []string{"starlark-host.json"}}
+}
 
 // A fakeHost answers queries in process with an answer that a test
 // changes.
@@ -159,4 +189,71 @@ func TestHostQueryErrors(t *testing.T) {
 		t.Errorf("host asked %d times, want 1", len(fh.calls))
 	}
 	fh.mu.Unlock()
+}
+
+func TestCheckHost(t *testing.T) {
+	dir := tempDir(t)
+	cache := tempDir(t) // outside every package root; no marker above it
+	writeFiles(t, cache, []archiveFile{
+		{"std/env.stari", "class Ctx:\n    name: str\n"},
+		{"std/names.star", "def name(c: Ctx) -> str:\n    return c.name\n"},
+		{"lib/helper.stari", "load(\"//other.stari\", \"Other\")\n\ndef helper() -> Other: ...\n"},
+		{"lib/other.stari", "class Other:\n    x: int\n"},
+	})
+	writeFiles(t, dir, []archiveFile{
+		{"starlark-host.json", fmt.Sprintf(`{"version": 1, "packages": [
+			{"root": ".", "exclude": ["vendor/**"], "labels": {"@std": %q, "@lib": %q}},
+			{"name": "@std", "root": %q, "predeclared": [{"files": "**/*.star", "interface": %q}]}
+		]}`, filepath.Join(cache, "std"), filepath.Join(cache, "lib"), filepath.Join(cache, "std"), filepath.Join(cache, "std", "env.stari"))},
+		{"ok.star", "x: int = 1\n"},
+		{"bad.star", "load(\"//ok.star\", \"x\", \"nope\")\ny: str = x\n"},
+		{"main.star", "load(\"@std//names.star\", \"name\")\nload(\"@lib//helper\", \"helper\")\n\nz: str = name\nw: int = helper().x\n"},
+		{"vendor/v.star", "z = undefined\n"},
+	})
+	want := []string{
+		`bad.star:1: module '//ok.star' does not contain symbol 'nope'`,
+		`bad.star:2: cannot assign type 'int' to 'y' of type 'str'`,
+		// Only the deliberate error: no "undefined: Ctx" in names.star,
+		// whose package gives it its environment, and //other.stari
+		// resolves in the directory of @lib.
+		`main.star:4: cannot assign type '<def (c: Ctx) -> str>' to 'z' of type 'str'`,
+	}
+	for _, test := range []struct {
+		name string
+		host *host.Config
+	}{
+		{"in process", fileHost},
+		{"command", commandHost(t)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			errs, err := Check([]string{dir}, &CheckOptions{Host: test.host})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, e := range errs {
+				got = append(got, fmt.Sprintf("%s:%d: %s", filepath.Base(e.Pos.Filename()), e.Pos.Line, e.Msg))
+			}
+			if strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+			// An excluded file, checked by itself.
+			errs, err = Check([]string{filepath.Join(dir, "vendor", "v.star")}, &CheckOptions{Host: test.host})
+			if err != nil || len(errs) != 1 {
+				t.Errorf("checking an excluded file: %v, %v", errs, err)
+			}
+		})
+	}
+
+	// A failed query is an error.
+	writeFiles(t, dir, []archiveFile{{"starlark-host.json", "fail"}})
+	if _, err := Check([]string{dir}, &CheckOptions{Host: commandHost(t)}); err == nil || !strings.Contains(err.Error(), "cannot answer") {
+		t.Errorf("failed query: err = %v", err)
+	}
+	// Without a marker: the defaults.
+	other := tempDir(t)
+	writeFiles(t, other, []archiveFile{{"a.star", "x: Mapping[str, int] = {}\n"}})
+	if errs, err := Check([]string{other}, &CheckOptions{Host: commandHost(t)}); err != nil || len(errs) != 0 {
+		t.Errorf("without a marker: %v, %v", errs, err)
+	}
 }

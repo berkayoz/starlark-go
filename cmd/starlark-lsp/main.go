@@ -7,7 +7,7 @@
 // Usage:
 //
 //	starlark-lsp [serve] [-log file]
-//	starlark-lsp check [path ...]
+//	starlark-lsp check [--host-command command] [--host-marker name ...] [path ...]
 //
 // With no subcommand, or with serve, it serves the Language Server
 // Protocol over its standard input and output.
@@ -15,7 +15,15 @@
 // The check subcommand reports the parse, resolve, load, and type
 // errors of the named files and directories (by default, the current
 // directory), as the server does. It exits with status 1 if there are
-// errors. It is meant for continuous integration.
+// errors, and 2 if something could not be read or a host query failed.
+// It is meant for continuous integration.
+//
+// With --host-command and --host-marker (which may be repeated), it
+// asks the host of each file about its project, as the server's "host"
+// setting does: in the nearest directory above the file that contains
+// a marker, it runs the command, split into words as a shell would
+// (with quotes and backslashes, but no expansions), with "{dir}"
+// replaced by that directory.
 //
 // See doc/lsp.md for the documentation of the server.
 package main // import "go.starlark.net/cmd/starlark-lsp"
@@ -26,8 +34,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"go.starlark.net/lsp"
+	"go.starlark.net/lsp/host"
 )
 
 func main() {
@@ -43,10 +53,25 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "check":
 		fs := flag.NewFlagSet("check", flag.ContinueOnError)
 		fs.SetOutput(stderr)
+		command := fs.String("host-command", "", "ask the host with this `command` (\"{dir}\" is the marker's directory)")
+		var markers stringList
+		fs.Var(&markers, "host-marker", "a file `name` that marks the directory of a host's project (repeatable)")
 		if err := fs.Parse(args); err != nil {
 			return 2
 		}
-		errs, err := lsp.Check(fs.Args(), &lsp.CheckOptions{})
+		opts := &lsp.CheckOptions{}
+		if *command != "" || len(markers) > 0 {
+			words, err := splitWords(*command)
+			if err != nil || len(words) == 0 || len(markers) == 0 {
+				fmt.Fprintf(stderr, "starlark-lsp check: --host-command and --host-marker go together\n")
+				if err != nil {
+					fmt.Fprintf(stderr, "starlark-lsp check: --host-command: %v\n", err)
+				}
+				return 2
+			}
+			opts.Host = &host.Config{Command: words, Markers: markers}
+		}
+		errs, err := lsp.Check(fs.Args(), opts)
 		if err != nil {
 			fmt.Fprintf(stderr, "starlark-lsp check: %v\n", err)
 			return 2
@@ -82,4 +107,60 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
+}
+
+// A stringList is a repeatable string flag.
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, ",") }
+func (l *stringList) Set(s string) error { *l = append(*l, s); return nil }
+
+// splitWords splits a command line into words as a shell does, with
+// single and double quotes and backslashes, but no expansions.
+func splitWords(s string) ([]string, error) {
+	var words []string
+	var b strings.Builder
+	inWord := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\\' && i+1 < len(s):
+			i++
+			b.WriteByte(s[i])
+			inWord = true
+		case c == '\'':
+			j := strings.IndexByte(s[i+1:], '\'')
+			if j < 0 {
+				return nil, fmt.Errorf("unterminated quote")
+			}
+			b.WriteString(s[i+1 : i+1+j])
+			i += j + 1
+			inWord = true
+		case c == '"':
+			i++
+			for ; i < len(s) && s[i] != '"'; i++ {
+				if s[i] == '\\' && i+1 < len(s) && strings.IndexByte(`"\\$`+"`", s[i+1]) >= 0 {
+					i++
+				}
+				b.WriteByte(s[i])
+			}
+			if i >= len(s) {
+				return nil, fmt.Errorf("unterminated quote")
+			}
+			inWord = true
+		case c == ' ' || c == '\t' || c == '\n':
+			if inWord {
+				words = append(words, b.String())
+				b.Reset()
+				inWord = false
+			}
+		default:
+			b.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inWord {
+		words = append(words, b.String())
+	}
+	return words, nil
 }

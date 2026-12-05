@@ -13,6 +13,70 @@ import (
 	"testing"
 )
 
+// TestMain lets the test binary act as a host command: with
+// STARLARK_LSP_TEST_HOST set, it prints an answer with one package
+// rooted at the marker's directory, which excludes vendor/**.
+func TestMain(m *testing.M) {
+	if os.Getenv("STARLARK_LSP_TEST_HOST") != "" {
+		fmt.Print(`{"version": 1, "packages": [{"root": ".", "exclude": ["vendor/**"]}]}`)
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func TestCheckHost(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("STARLARK_LSP_TEST_HOST", "1")
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "tool.yaml"), nil, 0o644)
+	os.WriteFile(filepath.Join(dir, "bad.star"), []byte("y = nope\n"), 0o644)
+	os.MkdirAll(filepath.Join(dir, "vendor"), 0o755)
+	os.WriteFile(filepath.Join(dir, "vendor", "v.star"), []byte("z = nope\n"), 0o644)
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"check", "--host-command", fmt.Sprintf("'%s' -test.run=^$ {dir}", exe), "--host-marker", "tool.yaml", dir}, nil, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("exit %d: %s%s", code, stdout.String(), stderr.String())
+	}
+	if out := stdout.String(); !strings.Contains(out, "bad.star:1:5: undefined: nope") || strings.Contains(out, "v.star") {
+		t.Errorf("output: %s", out)
+	}
+	// The flags go together.
+	stderr.Reset()
+	if code := run([]string{"check", "--host-marker", "tool.yaml", dir}, nil, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "go together") {
+		t.Errorf("--host-marker alone: exit %d: %s", code, stderr.String())
+	}
+	// A failed query.
+	stderr.Reset()
+	if code := run([]string{"check", "--host-command", "false", "--host-marker", "tool.yaml", dir}, nil, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "host query") {
+		t.Errorf("failed query: exit %d: %s", code, stderr.String())
+	}
+}
+
+func TestSplitWords(t *testing.T) {
+	for _, test := range []struct {
+		in   string
+		want []string
+	}{
+		{"tool starlark-query {dir}", []string{"tool", "starlark-query", "{dir}"}},
+		{`  a  'b c' "d \"e\" f" g\ h `, []string{"a", "b c", `d "e" f`, "g h"}},
+		{`'a'"b"c`, []string{"abc"}},
+		{"", nil},
+	} {
+		got, err := splitWords(test.in)
+		if err != nil || strings.Join(got, "|") != strings.Join(test.want, "|") {
+			t.Errorf("splitWords(%q) = %q, %v, want %q", test.in, got, err, test.want)
+		}
+	}
+	for _, bad := range []string{`'a`, `"a`} {
+		if _, err := splitWords(bad); err == nil {
+			t.Errorf("splitWords(%q): no error", bad)
+		}
+	}
+}
+
 func TestCheck(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "ok.star"), []byte("x = 1\n"), 0o644)
