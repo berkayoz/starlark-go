@@ -293,6 +293,19 @@ required flag, and a doc string. Keys need not be identifiers.
 A dict shape's name is callable, taking its identifier keys as
 keyword-only arguments, and returning the shape.
 
+`d | e` and `d |= e`, for `d` of a dict shape, follow typeshed's
+`TypedDict.__or__`, as pyright applies it:
+
+- if `e` is a dict literal, it is checked against the shape with none
+  of its keys required (`DictShape.Partial`); if that succeeds, the
+  result has the shape: `p | {"kind": "tcp"}` is a `ProbeDict`;
+- if `e` has the same shape, so does the result;
+- otherwise, if `e` is another mapping (a dict literal with other
+  keys, another shape, a `dict`), the result is a new `dict[str, V]`
+  for `V` the union of the value types; so `p |= {"knd": "http"}` is
+  an error ("cannot update 'p' of type 'ProbeDict' with a result value
+  of type 'dict[str, ...]'").
+
 A dict shape may declare the type of the values of keys it doesn't
 declare, as PEP 728 (accepted for Python 3.15) does with
 `TypedDict(..., extra_items=T)`, or that it has no other keys, with

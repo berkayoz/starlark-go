@@ -2156,3 +2156,19 @@ def f(a: Quantity, b: Quantity, n: int) -> None:
     eq: bool = a == 1         # equality is always permitted
     a.amount
     a.__add__ ### `does not have field '__add__'`
+---
+# shape_or option:records
+# d | e for a dict shape d, following typeshed's TypedDict.__or__.
+def f(p: ProbeDict, q: ProbeDict, h: HTTPGetActionDict, m: dict[str, int]) -> None:
+    a: ProbeDict = p | {"kind": "tcp"}           # a literal of its own keys: the shape
+    b: ProbeDict = p | q                         # the same shape
+    c: ProbeDict = p | {"initialDelaySeconds": 3, "name": "x"}
+    d: dict[str, object] = p | {"other": 1}     # otherwise a dict
+    e: ProbeDict = p | {"other": 1} ### `cannot assign type 'dict\[str, int \| .*\]' to 'e' of type 'ProbeDict'`
+    g: ProbeDict = p | {"kind": "udp"} ### `cannot assign type`
+    i = p | h
+    j: dict[str, int | str | None] = h | m
+    k = p | 1 ### `operator '\|' cannot be applied to types 'ProbeDict' and 'int'`
+    p |= {"kind": "http"}
+    p |= q
+    p |= {"knd": "http"} ### `cannot update 'p' of type 'ProbeDict' with a result value of type 'dict\[str, `

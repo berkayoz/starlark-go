@@ -52,6 +52,8 @@ type checker struct {
 
 	// quiet suppresses the reporting of errors, while positive
 	quiet int
+	// suppressed counts the errors suppressed by quiet
+	suppressed int
 
 	// variables whose types are partial (see partial.go)
 	partials map[*resolve.Binding]*partialVar
@@ -73,7 +75,9 @@ func newFuncState(fn *resolve.Function) *funcState {
 
 // errorf reports a type error, unless in untyped code (see untypedMode).
 func (c *checker) errorf(pos syntax.Position, format string, args ...any) {
-	if !c.untypedMode() && c.quiet == 0 {
+	if c.quiet > 0 {
+		c.suppressed++
+	} else if !c.untypedMode() {
 		c.table.addError(pos, fmt.Sprintf(format, args...), false)
 	}
 }
@@ -81,9 +85,29 @@ func (c *checker) errorf(pos syntax.Position, format string, args ...any) {
 // errorfUntyped reports a type error, even in untyped code. It is used
 // for the errors of calls and dot expressions.
 func (c *checker) errorfUntyped(pos syntax.Position, format string, args ...any) {
-	if c.quiet == 0 {
+	if c.quiet > 0 {
+		c.suppressed++
+	} else {
 		c.table.addError(pos, fmt.Sprintf(format, args...), false)
 	}
+}
+
+// checkShapeOr infers the type of the right operand e of d | e or
+// d |= e, for d of the dict shape s. A dict literal is checked against
+// the partial shape of s, whose keys are not required (see
+// [DictShape.Binary]), if it has no errors as such; otherwise, as in
+// pyright's choice of the overloads of TypedDict.__or__, it is a dict.
+func (c *checker) checkShapeOr(e syntax.Expr, s *DictShape) Type {
+	if _, ok := unparen(e).(*syntax.DictExpr); !ok {
+		return c.infer(e)
+	}
+	p := s.Partial()
+	n := c.suppressed
+	c.quietly(func() { c.check(e, p) })
+	if c.suppressed == n {
+		return c.check(e, p)
+	}
+	return c.infer(e)
 }
 
 // quietly calls f with the reporting of errors suppressed, for
@@ -264,6 +288,12 @@ func (c *checker) inferExpr(e syntax.Expr) Type {
 			c.narrowed(c.facts(e.X, true), func() { y = c.infer(e.Y) })
 		case syntax.OR: // y is evaluated only if x is false
 			c.narrowed(c.facts(e.X, false), func() { y = c.infer(e.Y) })
+		case syntax.PIPE:
+			if shape, ok := x.(*DictShape); ok {
+				y = c.checkShapeOr(e.Y, shape)
+			} else {
+				y = c.infer(e.Y)
+			}
 		default:
 			y = c.infer(e.Y)
 		}
@@ -1406,7 +1436,12 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 			if (op == syntax.PLUS || op == syntax.PIPE) && len(meet) == 1 && !c.untypedMode() {
 				want = meet[0]
 			}
-			rhs := c.check(stmt.RHS, want)
+			var rhs Type
+			if shape, ok := want.(*DictShape); ok && op == syntax.PIPE {
+				rhs = c.checkShapeOr(stmt.RHS, shape) // d |= {...}
+			} else {
+				rhs = c.check(stmt.RHS, want)
+			}
 			var results []Type
 			for i, lhsType := range current {
 				// TODO(bazel b/141263526): if list += sequence is

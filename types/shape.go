@@ -63,7 +63,8 @@ type shapeDerived struct {
 	values   Type     // union of the value types
 	required []string // names of required keys, in declaration order
 	ctor     CallableType
-	super    Type // the Mapping supertype
+	super    Type       // the Mapping supertype
+	partial  *DictShape // the shape with no required keys
 }
 
 var (
@@ -80,6 +81,7 @@ var (
 	_ HasPosition       = (*DictShape)(nil)
 	_ HasFieldPositions = (*DictShape)(nil)
 	_ Constructor       = (*DictShape)(nil)
+	_ HasBinary         = (*DictShape)(nil)
 )
 
 // NewDictShape returns a new dict shape of the specified name, with no
@@ -191,6 +193,18 @@ func (s *DictShape) derived() *shapeDerived {
 			// has no values of other types.
 			d.super = Mapping(Str, d.values)
 		}
+		d.partial = s
+		if len(d.required) > 0 {
+			p := &DictShape{name: s.name, doc: s.doc, pos: s.pos, extra: s.extra}
+			p.class = &ClassType{of: p}
+			for _, k := range s.keys {
+				k2 := *k
+				k2.Required = false
+				p.keys = append(p.keys, &k2)
+			}
+			p.d.partial = p
+			d.partial = p
+		}
 		var (
 			names     []string
 			types     []Type
@@ -269,6 +283,39 @@ func (s *DictShape) Class() *ClassType { return s.class }
 
 // ConstructorType returns the type of a call of the shape's name.
 func (s *DictShape) ConstructorType() CallableType { return s.derived().ctor }
+
+// Partial returns the shape with the keys of this one, none of them
+// required (like a TypedDict with total=False), which has the same
+// name. It is the expected type of the right operand of d | {...}
+// (see [DictShape.Binary]). It returns the shape itself if it has no
+// required keys.
+func (s *DictShape) Partial() *DictShape { return s.derived().partial }
+
+// Binary implements d | e, for a dict d of this shape, following
+// typeshed's TypedDict.__or__, as pyright applies it: if e is a dict
+// of the same shape, or a dict literal checked against the partial
+// shape (see [DictShape.Partial]; the checker does so when the right
+// operand is a dict literal), the result has the shape; otherwise, if
+// e is another mapping, the result is dict[str, V] (an rvalue type),
+// for V the union of the value types.
+func (s *DictShape) Binary(op syntax.Token, that Type, thisLeft bool) Type {
+	if op != syntax.PIPE {
+		return nil
+	}
+	if that == s || that == s.Partial() || s.Partial() == that {
+		return s
+	}
+	if o, ok := that.(*DictShape); ok {
+		if o.Partial() == s.Partial() {
+			return s
+		}
+		return DictRvalue(Str, Union(s.ValueType(), o.ValueType()))
+	}
+	if m, ok := asCollection(that, nil).(mappingLike); ok {
+		return DictRvalue(Union(Str, m.KeyType()), Union(s.ValueType(), m.ValueType()))
+	}
+	return nil
+}
 
 // mappingOfObject is the supertype of every dict shape.
 var mappingOfObject = Mapping(Str, Object)
