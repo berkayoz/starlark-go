@@ -9,31 +9,32 @@ import (
 	"strings"
 
 	"go.starlark.net/lsp/protocol"
+	"go.starlark.net/resolve"
 	"go.starlark.net/syntax"
 	"go.starlark.net/types"
+	"go.starlark.net/types/iface"
 )
 
 // signature returns the Python-style signature of a callable named
 // name: "def name(a: int, *, b: str = ...) -> bool".
-func signature(name string, c types.CallableType) string {
-	return "def " + name + paramList(c, -1) + " -> " + typeString(c.ResultType())
+func signature(p *types.Printer, name string, c types.CallableType) string {
+	return "def " + name + paramList(p, c) + " -> " + typeString(p, c.ResultType())
 }
 
 // paramList returns the parenthesized parameter list of a callable.
-// If labels is non-nil... (see params).
-func paramList(c types.CallableType, _ int) string {
-	return "(" + strings.Join(params(c), ", ") + ")"
+func paramList(p *types.Printer, c types.CallableType) string {
+	return "(" + strings.Join(params(p, c), ", ") + ")"
 }
 
 // params returns the parameters of a callable, in Python syntax,
 // including the "/" and "*" separators.
-func params(c types.CallableType) []string {
+func params(p *types.Printer, c types.CallableType) []string {
 	var out []string
 	names := c.ParamNames()
 	param := func(i int) string {
 		s := names[i]
 		if t := c.ParamType(i); t != nil && t != types.Any {
-			s += ": " + typeString(t)
+			s += ": " + typeString(p, t)
 		}
 		if !c.IsMandatory(i) {
 			s += " = ..."
@@ -50,7 +51,7 @@ func params(c types.CallableType) []string {
 	if v := c.VarargsType(); v != nil {
 		s := "*args"
 		if v != types.Any {
-			s += ": " + typeString(v)
+			s += ": " + typeString(p, v)
 		}
 		out = append(out, s)
 	} else if c.NumNonResidualParams() > npos {
@@ -62,15 +63,16 @@ func params(c types.CallableType) []string {
 	if k := c.KwargsType(); k != nil {
 		s := "**kwargs"
 		if k != types.Any {
-			s += ": " + typeString(k)
+			s += ": " + typeString(p, k)
 		}
 		out = append(out, s)
 	}
 	return out
 }
 
-// typeString returns the string form of a type.
-func typeString(t types.Type) string {
+// typeString returns the string form of a type, printed by p (which
+// may be nil).
+func typeString(p *types.Printer, t types.Type) string {
 	if t == nil {
 		return "Any"
 	}
@@ -80,12 +82,92 @@ func typeString(t types.Type) string {
 				c = d.Callable()
 			}
 			if g, ok := c.(*types.GeneralCallable); ok {
-				return "def" + paramList(g, -1) + " -> " + typeString(g.ResultType())
+				return "def" + paramList(p, g) + " -> " + typeString(p, g.ResultType())
 			}
 		}
 	}
-	return t.String()
+	return p.String(t)
 }
+
+// maxUnion is the number of elements of a union shown in hovers and
+// completion details.
+const maxUnion = 12
+
+// printer returns the type printer of a module: it names the unions
+// that are type aliases visible from the module, preferring its own
+// names (global, or loaded), then those of its environment, then
+// those exported by the modules it depends on.
+func (s *lspSession) printer(m *iface.Module) *types.Printer {
+	if m == nil {
+		return &types.Printer{MaxUnion: maxUnion}
+	}
+	s.infoMu.Lock()
+	p := s.printers[m]
+	s.infoMu.Unlock()
+	if p != nil {
+		return p
+	}
+	aliases := make(map[types.Type]string)
+	add := func(name string, c types.Constructor) {
+		if t, ok := types.AliasType(c); ok {
+			if _, dup := aliases[t]; !dup {
+				aliases[t] = name
+			}
+		}
+	}
+	if rm, ok := fileModule(m); ok && m.Table != nil {
+		for _, bs := range [][]*resolve.Binding{rm.Globals, rm.Locals} {
+			for _, b := range bs {
+				if b.First != nil {
+					add(b.First.Name, m.Table.Constructor(b))
+				}
+			}
+		}
+	}
+	for _, name := range m.Env.Names() {
+		add(name, m.Env.TypeConstructor(resolve.Predeclared, name))
+	}
+	seen := map[*iface.Module]bool{m: true}
+	queue := []*iface.Module{m}
+	if em, ok := m.Env.Predeclared().(*iface.Module); ok {
+		queue = append(queue, em)
+	}
+	for len(queue) > 0 {
+		dep := queue[0]
+		queue = queue[1:]
+		if dep != m {
+			for _, name := range dep.Exports() {
+				add(name, dep.ExportConstructor(name))
+			}
+		}
+		for _, l := range dep.Loads {
+			if l.Module != nil && !seen[l.Module] {
+				seen[l.Module] = true
+				queue = append(queue, l.Module)
+			}
+		}
+	}
+	p = &types.Printer{Aliases: aliases, MaxUnion: maxUnion}
+	s.infoMu.Lock()
+	if prev := s.printers[m]; prev != nil {
+		p = prev
+	} else {
+		s.printers[m] = p
+	}
+	s.infoMu.Unlock()
+	return p
+}
+
+func fileModule(m *iface.Module) (*resolve.Module, bool) {
+	if m.File == nil {
+		return nil, false
+	}
+	rm, ok := m.File.Module.(*resolve.Module)
+	return rm, ok
+}
+
+// pr returns the type printer of the analyzed file.
+func (a *analysis) pr() *types.Printer { return a.snap.session.printer(a.mod) }
 
 // markdown builds hover contents.
 type markdown struct {

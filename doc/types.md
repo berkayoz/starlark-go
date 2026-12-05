@@ -648,6 +648,17 @@ implementation (see `starlark/builtin_signatures.go`).
   variables of unannotated code take the types of their first
   assignments), reports no errors, and works on a copy of the table,
   so it may run concurrently with other uses of the table.
+- `types.Printer` formats types for display. Since types are
+  interned, a type alias isn't part of the type it denotes, and
+  `String` prints `Literal["spring", "summer", …]` in full. A `Printer`
+  is given the aliases in scope (`Aliases`, a map from types to names;
+  only unions are named) and prints any union equal to an alias by its
+  name. A union that contains all the elements of one, such as
+  `Season | None`, also uses its name. `MaxUnion` limits the number of
+  elements of a union that are printed, as in `Literal["a", "b", … 98
+  more]`. The zero `Printer` prints as `String` does. `Printer.Signature`
+  is the counterpart of `types.Signature`. `types.AliasType(c)` returns
+  the type a non-generic type alias constructor denotes.
 - Package `go.starlark.net/types/stubgen` writes interface files from
   Go types (`stubgen.Write` of a `stubgen.Module` of `stubgen.Entry`
   values, with a `stubgen.Resolver` for the types of other modules),

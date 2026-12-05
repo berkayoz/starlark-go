@@ -304,7 +304,7 @@ load("@host//api.stari", "Garden", "Bed", "make_garden")
 load("//lib/util.star", "bed", "water")
 load("@dep//dep.star", "double")
 
-g = ‸make_garden("home")  #@ def: host/v1/garden.stari:137:5 #@ hover: def make_garden(name: str, *, season: Literal["autumn", "spring", "summer", "winter"] = ...) -> Garden
+g = ‸make_garden("home")  #@ def: host/v1/garden.stari:137:5 #@ hover: def make_garden(name: str, *, season: Season = ...) -> Garden
 #@ hover: New_garden returns an empty garden.
 g2 = ‸Garden  #@ def: host/v1/garden.stari:10:7
 #@ hover: class Garden(Labeled)
@@ -327,14 +327,14 @@ beds = [Bed(name = "b")]
 g.metadata["‸x-owner"] = "me"  #@ hover: (key) Metadata["x-owner"]: str | None #@ hover: The owner of the object.
 #@ def: host/v1/common.stari:31:9
 p = plant("tomato1", kind = "‸mint")
-#@ complete: tomato, basil, mint, carrot #@ detail(tomato): Literal["basil", "carrot", "mint", "tomato"]
+#@ complete: tomato, basil, mint, carrot #@ detail(tomato): PlantKind
 p2 = plant("x", ‸kind = "mint", ‸)  #@ complete: spacing= #@ complete!: kind=, name= #@ detail(spacing=): int
-#@ sig: plant(name: str, *, kind: Literal["basil", "carrot", "mint", "tomato"], spacing: int = ...) -> Plant
-p3 = plant("x", spacing = 1, kind‸ = "mint")  #@ param: kind: Literal["basil", "carrot", "mint", "tomato"] #@ hover: The kind of plant.
-#@ hover: (parameter) kind: Literal["basil", "carrot", "mint", "tomato"] (required)
+#@ sig: plant(name: str, *, kind: PlantKind, spacing: int = ...) -> Plant
+p3 = plant("x", spacing = 1, kind‸ = "mint")  #@ param: kind: PlantKind #@ hover: The kind of plant.
+#@ hover: (parameter) kind: PlantKind (required)
 #@ def: env/app.stari:21:25
 p4 = plant‸(  #@ diag: missing 2 required arguments
-    ‸)  #@ param: name: str #@ complete: kind=, name=, spacing= #@ detail(kind=): Literal["basil", "carrot", "mint", "tomato"] (required)
+    ‸)  #@ param: name: str #@ complete: kind=, name=, spacing= #@ detail(kind=): PlantKind (required)
 #@ doc(spacing=): The spacing, in centimeters.
 mode = ‸ctx.mode  #@ hover: (predeclared) ctx: Context #@ hover: The current context. #@ def: env/app.stari:18:1
 #@ typedef: env/app.stari:8:7
@@ -383,7 +383,7 @@ g.spec = {"beds": [{"name": "a", "‸"}]}
 load("@host//api.stari", "Garden")
 g: Garden = Garden()
 g.spec = {"beds": [{"name": "a", "plants": [{"‸"}]}]}
-#@ anydiags: yes #@ complete: kind, count, watering #@ detail(kind): Literal["basil", "carrot", "mint", "tomato"] (required)
+#@ anydiags: yes #@ complete: kind, count, watering #@ detail(kind): PlantKind (required)
 #@ doc(kind): The kind of plant.
 -- app/c2.star --
 load("@host//api.stari", "Bed", "BedDict")

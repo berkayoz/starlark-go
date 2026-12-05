@@ -362,6 +362,15 @@ syntax error is reported until it is fixed.
 Hover returns Markdown: a `starlark` code block with the declaration
 or signature, then the docs.
 
+Hover, completion details and signature help print types with the
+names of the type aliases that denote them. A union equal to an
+alias, or containing all of its elements, is shown by the alias's
+name: `season: Season | None`, not the four literals. The aliases
+come from the file (its own and the ones it loads), its environment,
+and the modules it depends on, in that order of preference. Other
+unions show at most 12 elements (`Literal["a", "b", … 288 more]`).
+The hover of an alias shows what it denotes, up to 50 elements.
+
 - **Field reads** show the read type (`(field) Probe.httpGet:
   HTTPGetAction | None`). When the assign type differs, the line
   "Accepts `‹assign type›` on assignment." follows.

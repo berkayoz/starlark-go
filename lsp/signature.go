@@ -45,8 +45,8 @@ func (s *server) signatureHelp(ctx context.Context, snap *snapshot, p *protocol.
 		name = fn.Name.Name
 	}
 
-	ps := params(c)
-	label := name + "(" + strings.Join(ps, ", ") + ") -> " + typeString(c.ResultType())
+	ps := params(a.pr(), c)
+	label := name + "(" + strings.Join(ps, ", ") + ") -> " + typeString(a.pr(), c.ResultType())
 	var infos []protocol.ParameterInformation
 	// Parameter labels as [start, end) offsets into the label, in
 	// UTF-16 code units, as LSP requires for offsets.

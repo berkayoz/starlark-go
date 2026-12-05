@@ -138,7 +138,7 @@ func (c *completer) complete(ctx context.Context) {
 					if dictHasKey(dict, k.Name) {
 						continue
 					}
-					c.add(syntax.Quote(k.Name, false), protocol.CompletionItemKindField, keyDetail(k.Type, k.Required), docText(k.Doc), start,
+					c.add(syntax.Quote(k.Name, false), protocol.CompletionItemKindField, keyDetail(c.a.pr(), k.Type, k.Required), docText(k.Doc), start,
 						syntax.Quote(k.Name, false)+": ", "0")
 				}
 			}
@@ -149,7 +149,7 @@ func (c *completer) complete(ctx context.Context) {
 	if e, ok := n.(syntax.Expr); ok {
 		if want := b.expectedOf(e); want != nil {
 			if values := types.LiteralValues(want); len(values) > 0 {
-				detail := typeString(want)
+				detail := typeString(c.a.pr(), want)
 				for _, v := range values {
 					q := syntax.Quote(v, false)
 					c.add(q, protocol.CompletionItemKindEnumMember, detail, "", start, q, "0")
@@ -166,8 +166,8 @@ func (c *completer) complete(ctx context.Context) {
 
 func isDigitByte(c byte) bool { return '0' <= c && c <= '9' }
 
-func keyDetail(t types.Type, required bool) string {
-	s := typeString(t)
+func keyDetail(p *types.Printer, t types.Type, required bool) string {
+	s := typeString(p, t)
 	if required {
 		s += " (required)"
 	}
@@ -184,11 +184,11 @@ func (c *completer) completeFields(t types.Type, start int) {
 		kind := protocol.CompletionItemKindField
 		detail := ""
 		if ok {
-			detail = typeString(f.read)
+			detail = typeString(c.a.pr(), f.read)
 			if f.method || isCallable(f.read) {
 				kind = protocol.CompletionItemKindMethod
 				if ct, ok := f.read.(types.CallableType); ok {
-					detail = signature(name, ct)
+					detail = signature(c.a.pr(), name, ct)
 				}
 			}
 		}
@@ -265,7 +265,7 @@ func (c *completer) completeKwargs(b *analysis, call *syntax.CallExpr, start int
 		if given[name] || name == placeholder {
 			continue
 		}
-		c.add(name+"=", protocol.CompletionItemKindVariable, keyDetail(ct.ParamType(i), ct.IsMandatory(i)),
+		c.add(name+"=", protocol.CompletionItemKindVariable, keyDetail(c.a.pr(), ct.ParamType(i), ct.IsMandatory(i)),
 			docText(b.callParamDoc(call, callee, ct, name)), start, name+"=", "0")
 	}
 }
@@ -319,7 +319,7 @@ func (c *completer) completeString(b *analysis, path []syntax.Node) {
 					if dictHasKey(dict, k.Name) && k.Name != typed {
 						continue
 					}
-					c.add(k.Name, protocol.CompletionItemKindField, keyDetail(k.Type, k.Required), docText(k.Doc), start, k.Name, "0")
+					c.add(k.Name, protocol.CompletionItemKindField, keyDetail(c.a.pr(), k.Type, k.Required), docText(k.Doc), start, k.Name, "0")
 				}
 			}
 			return
@@ -333,7 +333,7 @@ func (c *completer) completeString(b *analysis, path []syntax.Node) {
 			obj := b.typeOf(par.X)
 			for _, k := range keyNames(obj) {
 				f, _ := keyOf(obj, k)
-				c.add(k, protocol.CompletionItemKindField, keyDetail(f.read, f.required), docText(f.doc), start, k, "0")
+				c.add(k, protocol.CompletionItemKindField, keyDetail(c.a.pr(), f.read, f.required), docText(f.doc), start, k, "0")
 			}
 			return
 		}
@@ -353,7 +353,7 @@ func (c *completer) completeLiterals(want types.Type, start int) {
 	if len(values) == 0 {
 		return
 	}
-	detail := typeString(want)
+	detail := typeString(c.a.pr(), want)
 	for _, v := range values {
 		c.add(v, protocol.CompletionItemKindEnumMember, detail, "", start, v, "0")
 	}
@@ -388,7 +388,7 @@ func (c *completer) completePaths(b *analysis, app *syntax.TypeApplyExpr, typed 
 		if !ok || f.method {
 			continue
 		}
-		c.add(prefix+name, protocol.CompletionItemKindField, typeString(f.read), docText(f.doc), start, prefix+name, "0")
+		c.add(prefix+name, protocol.CompletionItemKindField, typeString(c.a.pr(), f.read), docText(f.doc), start, prefix+name, "0")
 		rt := f.read
 		suffix := ""
 		for k := 0; k < 3; k++ {
@@ -401,7 +401,7 @@ func (c *completer) completePaths(b *analysis, app *syntax.TypeApplyExpr, typed 
 			}
 			suffix += "[]"
 			rt = e
-			c.add(prefix+name+suffix, protocol.CompletionItemKindField, typeString(rt), docText(f.doc), start, prefix+name+suffix, "1")
+			c.add(prefix+name+suffix, protocol.CompletionItemKindField, typeString(c.a.pr(), rt), docText(f.doc), start, prefix+name+suffix, "1")
 		}
 	}
 }
@@ -517,7 +517,7 @@ func (c *completer) completeNames(b *analysis, path []syntax.Node, n syntax.Node
 // addValue adds a name with a value of type typ.
 func (c *completer) addValue(name string, typ types.Type, doc string, start int, sortPrefix string) {
 	kind := protocol.CompletionItemKindVariable
-	detail := typeString(typ)
+	detail := typeString(c.a.pr(), typ)
 	switch t := typ.(type) {
 	case *types.ClassType:
 		kind = protocol.CompletionItemKindClass
@@ -528,7 +528,7 @@ func (c *completer) addValue(name string, typ types.Type, doc string, start int,
 	case types.CallableType:
 		if typ != types.Any {
 			kind = protocol.CompletionItemKindFunction
-			detail = signature(name, t)
+			detail = signature(c.a.pr(), name, t)
 			if doc == "" {
 				doc = docText(docOf(typ))
 			}
@@ -880,12 +880,12 @@ func (c *completer) completeLoadSymbols(label, args string) {
 		if present[name] {
 			continue
 		}
-		detail := typeString(m.ExportType(name))
+		detail := typeString(c.a.pr(), m.ExportType(name))
 		kind := protocol.CompletionItemKindVariable
 		if m.ExportConstructor(name) != nil {
 			kind, detail = protocol.CompletionItemKindClass, "type"
 		} else if t, ok := m.ExportType(name).(types.CallableType); ok && m.ExportType(name) != types.Any {
-			kind, detail = protocol.CompletionItemKindFunction, signature(name, t)
+			kind, detail = protocol.CompletionItemKindFunction, signature(c.a.pr(), name, t)
 		}
 		c.add(name, kind, detail, docText(m.ExportDoc(name)), start, name, "0")
 	}

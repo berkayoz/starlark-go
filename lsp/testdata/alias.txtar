@@ -1,0 +1,23 @@
+Unions are printed with the names of the type aliases that denote
+them, and long unions are elided.
+
+-- a.star --
+type Season = Literal["spring", "summer", "autumn", "winter"]
+"""A season."""
+
+def plant(s: Season, when: Season | None = None) -> list[Season]:
+    return [s]
+
+x = pla‸nt("spring")  #@ hover: def plant(s: Season, when: Season | None = ...) -> list[Season]
+y: Season | int = "spring"
+z = ‸y  #@ hover: y: int | Season
+w: Sea‸son = "spring"  #@ hover: type Season = Literal["autumn", "spring", "summer", "winter"] #@ hover: A season.
+
+def many(v: Literal["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"]) -> None:
+    pass
+
+many(‸v = "a")  #@ hover: (parameter) v: Literal["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", … 2 more]
+-- b.star --
+load("a.star", "plant")
+
+p = pla‸nt("summer")  #@ hover: def plant(s: Season, when: Season | None = ...) -> list[Season]

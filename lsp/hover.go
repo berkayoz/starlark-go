@@ -60,11 +60,11 @@ func (a *analysis) hoverText(t *target) string {
 		f, ok := fieldOf(t.obj, t.name)
 		if !ok {
 			if typ := a.typeOf(innermostExprOf(t.path)); typ != nil {
-				md.code(fmt.Sprintf("(attribute) %s: %s", t.name, typeString(typ)))
+				md.code(fmt.Sprintf("(attribute) %s: %s", t.name, typeString(a.pr(), typ)))
 			}
 			break
 		}
-		describeField(&md, t.obj, f, t.write, "field")
+		describeField(a.pr(), &md, t.obj, f, t.write, "field")
 
 	case tKey:
 		f, ok := keyOf(t.obj, t.name)
@@ -76,7 +76,7 @@ func (a *analysis) hoverText(t *target) string {
 		if _, ok := parentOf(t.path, len(t.path)-1).(*syntax.DictEntry); ok {
 			write = true
 		}
-		describeField(&md, t.obj, f, write, "key")
+		describeField(a.pr(), &md, t.obj, f, write, "key")
 
 	case tKwarg:
 		callee := a.typeOf(t.call.Fn)
@@ -89,7 +89,7 @@ func (a *analysis) hoverText(t *target) string {
 			break
 		}
 		typ := c.ParamType(i)
-		s := fmt.Sprintf("(parameter) %s: %s", t.name, typeString(typ))
+		s := fmt.Sprintf("(parameter) %s: %s", t.name, typeString(a.pr(), typ))
 		if c.IsMandatory(i) {
 			s += " (required)"
 		}
@@ -149,7 +149,7 @@ func innermostExprOf(path []syntax.Node) syntax.Expr {
 }
 
 // describeField describes a field or key.
-func describeField(md *markdown, obj types.Type, f fieldInfo, write bool, what string) {
+func describeField(p *types.Printer, md *markdown, obj types.Type, f fieldInfo, write bool, what string) {
 	owner := ""
 	for _, m := range members(obj) {
 		if n := typeName(m); n != "" {
@@ -176,19 +176,19 @@ func describeField(md *markdown, obj types.Type, f fieldInfo, write bool, what s
 	}
 	if f.method {
 		if c, ok := f.read.(types.CallableType); ok {
-			md.code("(method) " + signature(name, c))
+			md.code("(method) " + signature(p, name, c))
 		} else {
-			md.code(fmt.Sprintf("(method) %s: %s", name, typeString(f.read)))
+			md.code(fmt.Sprintf("(method) %s: %s", name, typeString(p, f.read)))
 		}
 	} else {
-		s := fmt.Sprintf("(%s) %s: %s", what, name, typeString(shown))
+		s := fmt.Sprintf("(%s) %s: %s", what, name, typeString(p, shown))
 		if f.required {
 			s += " (required)"
 		}
 		md.code(s)
 	}
 	if !write && f.assign != nil && !types.ConsistentEquals(f.assign, f.read, typeCtx) {
-		md.text(fmt.Sprintf("Accepts `%s` on assignment.", typeString(f.assign)))
+		md.text(fmt.Sprintf("Accepts `%s` on assignment.", typeString(p, f.assign)))
 	}
 	md.text(docText(f.doc))
 	md.text(typeLinks(shown))
@@ -246,7 +246,7 @@ func (a *analysis) describeName(md *markdown, id *syntax.Ident, path []syntax.No
 	}
 	// A type name?
 	if ctor := a.constructorOf(id); ctor != nil && (typeExprOf(path) != nil || isTypeDecl(a, id)) {
-		describeConstructor(md, id.Name, ctor)
+		describeConstructor(a.pr(), md, id.Name, ctor)
 		return
 	}
 	dm, did := a.bindingDecl(id, true)
@@ -264,7 +264,7 @@ func (a *analysis) describeName(md *markdown, id *syntax.Ident, path []syntax.No
 				c = dm.Table.FuncType(def.Function.(*resolve.Function))
 			}
 			if c != nil {
-				md.code(signature(id.Name, c))
+				md.code(signature(a.pr(), id.Name, c))
 				doc := ""
 				if len(def.Body) > 0 {
 					doc, _ = syntax.Docstring(def.Body[0])
@@ -276,12 +276,12 @@ func (a *analysis) describeName(md *markdown, id *syntax.Ident, path []syntax.No
 	}
 	switch t := typ.(type) {
 	case *types.ClassType:
-		describeConstructor(md, id.Name, typeConstructorOf(t))
+		describeConstructor(a.pr(), md, id.Name, typeConstructorOf(t))
 		return
 	}
 	if c, ok := typ.(types.CallableType); ok && typ != types.Any {
 		if _, ok := typ.(*types.GeneralCallable); ok || docOf(typ) != "" || b.Scope == resolve.Universal || b.Scope == resolve.Predeclared {
-			md.code(signature(id.Name, c))
+			md.code(signature(a.pr(), id.Name, c))
 			md.text(docText(docOf(typ)))
 			if b.Scope != resolve.Universal {
 				md.text(a.declDoc(dm, did, b))
@@ -302,7 +302,7 @@ func (a *analysis) describeName(md *markdown, id *syntax.Ident, path []syntax.No
 	case resolve.Predeclared:
 		kind = "(predeclared) "
 	}
-	md.code(fmt.Sprintf("%s%s: %s", kind, id.Name, typeString(typ)))
+	md.code(fmt.Sprintf("%s%s: %s", kind, id.Name, typeString(a.pr(), typ)))
 	md.text(a.declDoc(dm, did, b))
 	md.text(typeLinks(typ))
 }
@@ -423,8 +423,27 @@ func typeConstructorOf(c *types.ClassType) types.Constructor {
 	return types.WrapType(c.InstanceType().String(), c.InstanceType())
 }
 
+// maxExpansion is the number of elements of a union shown in the
+// hover of a type alias.
+const maxExpansion = 50
+
+// expansion returns the string form of the type denoted by an alias:
+// printed by p, but without naming t itself, and showing more
+// elements of a union.
+func expansion(p *types.Printer, t types.Type) string {
+	aliases := make(map[types.Type]string)
+	if p != nil {
+		for k, v := range p.Aliases {
+			if k != t {
+				aliases[k] = v
+			}
+		}
+	}
+	return (&types.Printer{Aliases: aliases, MaxUnion: maxExpansion}).String(t)
+}
+
 // describeConstructor describes a type constructor named name.
-func describeConstructor(md *markdown, name string, ctor types.Constructor) {
+func describeConstructor(p *types.Printer, md *markdown, name string, ctor types.Constructor) {
 	var t types.Type
 	func() {
 		defer func() { recover() }()
@@ -434,7 +453,7 @@ func describeConstructor(md *markdown, name string, ctor types.Constructor) {
 	case *types.Record:
 		var bases []string
 		for _, s := range tt.Supertypes(typeCtx) {
-			bases = append(bases, s.String())
+			bases = append(bases, p.String(s))
 		}
 		head := "class " + tt.Name()
 		if len(bases) > 0 {
@@ -453,7 +472,7 @@ func describeConstructor(md *markdown, name string, ctor types.Constructor) {
 		if t.String() == name {
 			md.code("type " + name)
 		} else {
-			md.code(fmt.Sprintf("type %s = %s", name, t))
+			md.code(fmt.Sprintf("type %s = %s", name, expansion(p, t)))
 		}
 	} else {
 		md.code("type " + name)
@@ -468,22 +487,22 @@ func describeConstructor(md *markdown, name string, ctor types.Constructor) {
 // describeExport describes an exported name of a module.
 func (a *analysis) describeExport(md *markdown, m *iface.Module, name string) {
 	if c := m.ExportConstructor(name); c != nil {
-		describeConstructor(md, name, c)
+		describeConstructor(a.pr(), md, name, c)
 		return
 	}
 	typ := m.ExportType(name)
 	if c, ok := typ.(types.CallableType); ok {
 		if _, ok := typ.(*types.ClassType); !ok {
-			md.code(signature(name, c))
+			md.code(signature(a.pr(), name, c))
 			md.text(docText(m.ExportDoc(name)))
 			return
 		}
 	}
 	if cl, ok := typ.(*types.ClassType); ok {
-		describeConstructor(md, name, typeConstructorOf(cl))
+		describeConstructor(a.pr(), md, name, typeConstructorOf(cl))
 		return
 	}
-	md.code(fmt.Sprintf("%s: %s", name, typeString(typ)))
+	md.code(fmt.Sprintf("%s: %s", name, typeString(a.pr(), typ)))
 	md.text(docText(m.ExportDoc(name)))
 	md.text(typeLinks(typ))
 }
@@ -516,7 +535,7 @@ func (a *analysis) describeTypeArg(md *markdown, t *target) {
 		md.text(err.Error())
 		return
 	}
-	md.code(fmt.Sprintf("type %s[%s] = %s", fn.Name, syntax.Quote(t.name, false), typeString(pt)))
+	md.code(fmt.Sprintf("type %s[%s] = %s", fn.Name, syntax.Quote(t.name, false), typeString(a.pr(), pt)))
 	if f, ok := a.pathField(base, t.name); ok {
 		md.text(docText(f.doc))
 	}
@@ -573,12 +592,12 @@ func (a *analysis) describeClassMember(md *markdown, t *target) {
 		return
 	}
 	if f, ok := fieldOf(typ, t.name); ok {
-		describeField(md, typ, f, false, "field")
+		describeField(a.pr(), md, typ, f, false, "field")
 		return
 	}
 	if t.name == "__init__" {
 		if r, ok := typ.(*types.Record); ok {
-			md.code(signature(r.Name(), r.ConstructorType()))
+			md.code(signature(a.pr(), r.Name(), r.ConstructorType()))
 		}
 	}
 }

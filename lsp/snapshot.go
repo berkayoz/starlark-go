@@ -46,8 +46,9 @@ type lspSession struct {
 	mu  sync.Mutex
 	cur *snapshot
 
-	infoMu sync.Mutex
-	infos  map[*iface.Module]*types.Info
+	infoMu   sync.Mutex
+	infos    map[*iface.Module]*types.Info
+	printers map[*iface.Module]*types.Printer
 
 	// latest holds the most recently loaded module of each file,
 	// the roots of what the cache retains.
@@ -72,6 +73,7 @@ func newSession() *lspSession {
 	s := &lspSession{
 		cache:    iface.NewCache(),
 		infos:    make(map[*iface.Module]*types.Info),
+		printers: make(map[*iface.Module]*types.Printer),
 		latest:   make(map[string]*iface.Module),
 		lastGood: make(map[string][]byte),
 		projects: make(map[[32]byte]*projectResult),
@@ -177,6 +179,11 @@ func (s *lspSession) retain(snap *snapshot) {
 	for m := range s.infos {
 		if !keep[m] {
 			delete(s.infos, m)
+		}
+	}
+	for m := range s.printers {
+		if !keep[m] {
+			delete(s.printers, m)
 		}
 	}
 	s.infoMu.Unlock()
