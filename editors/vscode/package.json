@@ -1,0 +1,80 @@
+{
+  "name": "starlark-lsp",
+  "displayName": "Starlark",
+  "description": "Starlark language support: starts the starlark-lsp language server.",
+  "publisher": "go-starlark",
+  "version": "0.1.0",
+  "private": true,
+  "license": "BSD-3-Clause",
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "main": "./extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onLanguage:starlark"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "Starlark",
+      "properties": {
+        "starlark.server.path": {
+          "type": "string",
+          "default": "starlark-lsp",
+          "description": "Path to the starlark-lsp binary. Use an absolute path if it is not on the extension host's PATH."
+        },
+        "starlark.server.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Arguments passed to starlark-lsp. With none, it serves LSP over stdio."
+        },
+        "starlark.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Log the LSP messages between VS Code and starlark-lsp in the \"Starlark\" output channel."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "starlark.restartServer",
+        "title": "Restart language server",
+        "category": "Starlark"
+      }
+    ],
+    "languages": [
+      {
+        "id": "starlark",
+        "aliases": [
+          "Starlark",
+          "starlark"
+        ],
+        "extensions": [
+          ".star",
+          ".stari"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "starlark",
+        "scopeName": "source.starlark",
+        "path": "./syntaxes/starlark.tmLanguage.json"
+      }
+    ]
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}

@@ -1,0 +1,26 @@
+Basic features of a file outside any project.
+
+-- a.star --
+"""Module a."""
+
+def greet(name: str, *, times: int = 1) -> str:
+    """Returns a greeting.
+
+    Args:
+      name: who to greet.
+      times: how many times.
+    """
+    return ("hi " + name) * times
+
+x = greet‸("bob")  #@ hover: def greet(name: str, *, times: int = ...) -> str #@ def: a.star:3:5
+#@ hover: Returns a greeting.
+y: Mapping[str, Any] = {}
+z = ‸undefinedname  #@ diag: undefined: undefinedname
+w = gree‸t  #@ refs: a.star:3:5, a.star:12:5, a.star:16:5, a.star:17:5, a.star:19:5, a.star:21:5
+v = greet(times‸=2, name="x")  #@ hover: (parameter) times: int #@ def: a.star:3:25
+#@ hover: how many times
+u = greet‸(  #@ diag: missing 1 required argument: name
+)
+t = greet‸(  #@ diag: missing 1 required argument: name
+    ‸)  #@ complete: name=, times= #@ sig: greet(name: str, *, times: int = ...) -> str #@ param: name: str
+#@ doc(name=): who to greet

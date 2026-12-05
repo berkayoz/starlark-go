@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "starlark-project.json",
+  "description": "The project file of the Starlark language server: how load labels resolve, which interface files declare the predeclared names of which files, and the dialect. Relative paths are relative to the directory of the project file. See doc/lsp.md.",
+  "type": "object",
+  "required": ["version", "packages"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "description": "The format version.",
+      "const": 1
+    },
+    "packages": {
+      "description": "The packages of the project: separate label namespaces. A file belongs to the package with the innermost root that contains it.",
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/package"}
+    },
+    "rebuild": {"$ref": "#/$defs/rebuild"}
+  },
+  "$defs": {
+    "glob": {
+      "description": "A glob pattern of slash-separated relative paths: ** matches any number of path segments; *, ? and [...] match within a segment.",
+      "type": "string",
+      "minLength": 1,
+      "not": {"pattern": "^/"}
+    },
+    "package": {
+      "type": "object",
+      "required": ["root"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The name of the package, for messages. By default, its root.",
+          "type": "string"
+        },
+        "root": {
+          "description": "The directory of the package's files.",
+          "type": "string",
+          "minLength": 1
+        },
+        "include": {
+          "description": "Globs, relative to the root, of the package's files, for project-wide operations. Default: [\"**/*.star\"].",
+          "type": "array",
+          "items": {"$ref": "#/$defs/glob"}
+        },
+        "exclude": {
+          "description": "Globs, relative to the root, of files to leave out.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/glob"}
+        },
+        "labels": {
+          "description": "Maps the repository of a load label, \"//\" or \"@name\", to a directory. \"//\" defaults to the root.",
+          "type": "object",
+          "propertyNames": {"pattern": "^(//|@[A-Za-z0-9_.+~-]+)$"},
+          "additionalProperties": {"type": "string", "minLength": 1}
+        },
+        "predeclared": {
+          "description": "The predeclared environments of the package's files: the first entry whose glob matches a file applies.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/predeclared"}
+        },
+        "dialect": {"$ref": "#/$defs/dialect"}
+      }
+    },
+    "predeclared": {
+      "type": "object",
+      "required": ["files", "interface"],
+      "additionalProperties": false,
+      "properties": {
+        "files": {"$ref": "#/$defs/glob", "description": "A glob, relative to the package root, of the files to which the environment applies."},
+        "interface": {"type": "string", "minLength": 1, "description": "The interface file (.stari) whose declarations are predeclared."}
+      }
+    },
+    "dialect": {
+      "description": "The Starlark dialect (syntax.FileOptions) of the package's files. Missing options have their defaults: typeSyntax and staticTypeCheck are true, the others false.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "set": {"type": "boolean", "default": false, "description": "Allow the set built-in."},
+        "while": {"type": "boolean", "default": false, "description": "Allow while statements."},
+        "topLevelControl": {"type": "boolean", "default": false, "description": "Allow if, for and while statements at top level."},
+        "globalReassign": {"type": "boolean", "default": false, "description": "Allow the reassignment of top-level names."},
+        "recursion": {"type": "boolean", "default": false, "description": "Allow recursion."},
+        "typeSyntax": {"type": "boolean", "default": true, "description": "Allow type annotations."},
+        "tolerateInvalidTypes": {"type": "boolean", "default": false, "description": "Tolerate invalid type annotations."},
+        "staticTypeCheck": {"type": "boolean", "default": true, "description": "Check annotated code statically."},
+        "dynamicTypeCheck": {"type": "boolean", "default": false, "description": "Check types at run time (has no effect on the server)."},
+        "checkUntypedCalls": {"type": "boolean", "default": false, "description": "Also check the calls and field accesses of unannotated code."}
+      }
+    },
+    "rebuild": {
+      "description": "A command that regenerates the project's derived files (the project file, interface files) when a watched file changes.",
+      "type": "object",
+      "required": ["command"],
+      "additionalProperties": false,
+      "properties": {
+        "command": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "The program and its arguments."},
+        "cwd": {"type": "string", "description": "The working directory; by default, the directory of the project file."},
+        "watch": {"type": "array", "items": {"$ref": "#/$defs/glob"}, "description": "Globs, relative to the directory of the project file, of the files whose changes trigger the command."}
+      }
+    }
+  }
+}

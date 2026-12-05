@@ -1,0 +1,11 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Starlark",
+  "scopeName": "source.starlark",
+  "patterns": [
+    {
+      "comment": "Starlark syntax is a subset of Python's: reuse VS Code's built-in Python grammar.",
+      "include": "source.python"
+    }
+  ]
+}

@@ -1,0 +1,252 @@
+// Copyright 2026 The Bazel Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package project
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+)
+
+const example = `{
+  "version": 1,
+  "packages": [
+    {
+      "name": "//",
+      "root": "app",
+      "include": ["**/*.star"],
+      "exclude": ["vendor/**"],
+      "labels": {"@dep": "dep", "@host": "/abs/host"},
+      "predeclared": [
+        {"files": "tests/**/*.star", "interface": "env/test.stari"},
+        {"files": "**/*.star", "interface": "env/app.stari"}
+      ],
+      "dialect": {"checkUntypedCalls": true, "set": true}
+    },
+    {"name": "inner", "root": "app/inner"},
+    {"name": "@dep", "root": "dep"}
+  ],
+  "rebuild": {"command": ["tool", "write"], "watch": ["**/tool.yaml", "schema.star"]}
+}`
+
+func parseExample(t *testing.T) *File {
+	f, err := Parse("/w/starlark-project.json", []byte(example))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestParse(t *testing.T) {
+	f := parseExample(t)
+	app := f.Packages[0]
+	if app.Root != "/w/app" || app.Labels["//"] != "/w/app" || app.Labels["@dep"] != "/w/dep" || app.Labels["@host"] != "/abs/host" {
+		t.Errorf("paths not made absolute: %+v", app)
+	}
+	if f.Rebuild.Cwd != "/w" {
+		t.Errorf("rebuild cwd = %q", f.Rebuild.Cwd)
+	}
+	opts := app.Options()
+	if !opts.TypeSyntax || !opts.StaticTypeCheck || !opts.CheckUntypedCalls || !opts.Set || opts.While {
+		t.Errorf("dialect = %+v", opts)
+	}
+	def := f.Packages[1].Options()
+	if !def.TypeSyntax || !def.StaticTypeCheck || def.CheckUntypedCalls {
+		t.Errorf("default dialect = %+v", def)
+	}
+	for _, bad := range []string{
+		`{"version": 2, "packages": [{"root": "."}]}`,
+		`{"version": 1, "packages": []}`,
+		`{"version": 1, "packages": [{"root": "."}], "extra": 1}`,
+		`{"version": 1, "packages": [{"root": ".", "labels": {"dep": "x"}}]}`,
+		`{"version": 1, "packages": [{"root": ".", "predeclared": [{"files": "*.star"}]}]}`,
+		`{"version": 1, "packages": [{"root": "."}], "rebuild": {"command": []}}`,
+	} {
+		if _, err := Parse("/w/p.json", []byte(bad)); err == nil {
+			t.Errorf("Parse(%s) succeeded", bad)
+		}
+	}
+}
+
+func TestPackageOf(t *testing.T) {
+	f := parseExample(t)
+	for _, test := range []struct{ file, want string }{
+		{"/w/app/x.star", "//"},
+		{"/w/app/inner/x.star", "inner"}, // innermost root
+		{"/w/app/innerx/x.star", "//"},   // not a path prefix
+		{"/w/dep/d.star", "@dep"},        // its own package
+		{"/abs/host/v1/api.stari", "//"}, // a label directory of //
+		{"/elsewhere/x.star", ""},
+	} {
+		p := f.PackageOf(test.file)
+		got := ""
+		if p != nil {
+			got = p.Name
+		}
+		if got != test.want {
+			t.Errorf("PackageOf(%s) = %q, want %q", test.file, got, test.want)
+		}
+	}
+	// In a label directory, "//" is the label's directory.
+	p := f.PackageOf("/abs/host/v1/api.stari")
+	if got, _ := p.Resolve("/abs/host/v1/api.stari", "//common.stari"); got != "/abs/host/common.stari" {
+		t.Errorf("label in a label directory resolves to %s", got)
+	}
+}
+
+func TestResolve(t *testing.T) {
+	p := parseExample(t).Packages[0]
+	from := "/w/app/sub/main.star"
+	for _, test := range []struct{ label, want string }{
+		{"//lib/x.star", "/w/app/lib/x.star"},
+		{"//lib:x.star", "/w/app/lib/x.star"},
+		{"//:x.star", "/w/app/x.star"},
+		{"//lib/x", "/w/app/lib/x"},
+		{"@dep//d.star", "/w/dep/d.star"},
+		{"@dep//pkg:d.star", "/w/dep/pkg/d.star"},
+		{"@//lib/x.star", "/w/app/lib/x.star"},
+		{":y.star", "/w/app/sub/y.star"},
+		{"y.star", "/w/app/sub/y.star"},
+		{"z/y.star", "/w/app/sub/z/y.star"},
+		{"@nope//x.star", "error: unknown repository @nope"},
+		{"@dep", "error: invalid label"},
+		{"//../x.star", "error: invalid label"},
+		{"//a//b.star", "error: invalid label"},
+		{"//lib/", "error: invalid label"},
+	} {
+		got, err := p.Resolve(from, test.label)
+		if err != nil {
+			got = "error: " + err.Error()
+		}
+		if got != test.want && !(strings.HasPrefix(test.want, "error: ") && strings.HasPrefix(got, test.want)) {
+			t.Errorf("Resolve(%q) = %q, want %q", test.label, got, test.want)
+		}
+	}
+	if got := p.Label(from, "/w/dep/d.star"); got != "@dep//d.star" {
+		t.Errorf("Label = %q", got)
+	}
+	if got := p.Label(from, "/w/app/lib/x.star"); got != "//lib/x.star" {
+		t.Errorf("Label = %q", got)
+	}
+}
+
+func TestPredeclaredAndContains(t *testing.T) {
+	f := parseExample(t)
+	app := f.Packages[0]
+	for _, test := range []struct{ file, want string }{
+		{"/w/app/tests/a/b_test.star", "/w/env/test.stari"},
+		{"/w/app/main.star", "/w/env/app.stari"},
+		{"/w/app/x.stari", ""},
+	} {
+		if got := app.Interface(test.file); got != test.want {
+			t.Errorf("Interface(%s) = %q, want %q", test.file, got, test.want)
+		}
+	}
+	if !app.Contains("/w/app/a/b.star") || app.Contains("/w/app/vendor/x/y.star") || app.Contains("/w/app/x.txt") {
+		t.Errorf("Contains is wrong")
+	}
+	if !f.MatchWatch("/w/a/b/tool.yaml") || !f.MatchWatch("/w/schema.star") || f.MatchWatch("/w/app/schema.star") {
+		t.Errorf("MatchWatch is wrong")
+	}
+}
+
+func TestMatch(t *testing.T) {
+	for _, test := range []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"**/*.star", "a.star", true},
+		{"**/*.star", "a/b/c.star", true},
+		{"**/*.star", "a/b/c.stari", false},
+		{"tests/**/*.star", "tests/x.star", true},
+		{"tests/**/*.star", "x/tests/x.star", false},
+		{"*.star", "a/b.star", false},
+		{"vendor/**", "vendor/a/b", true},
+		{"a/?/c", "a/b/c", true},
+	} {
+		if got := Match(test.pattern, test.name); got != test.want {
+			t.Errorf("Match(%q, %q) = %v", test.pattern, test.name, got)
+		}
+	}
+}
+
+func TestFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a.star", "b/c.star", "inner/d.star", ".hidden/e.star", "vendor/f.star", "g.txt"} {
+		name = filepath.Join(dir, name)
+		os.MkdirAll(filepath.Dir(name), 0o755)
+		os.WriteFile(name, nil, 0o644)
+	}
+	f, err := Parse(filepath.Join(dir, FileName), []byte(`{"version": 1, "packages": [
+		{"root": ".", "exclude": ["vendor/**"]}, {"root": "inner"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := f.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, name := range files {
+		rel, _ := filepath.Rel(dir, name)
+		got = append(got, filepath.ToSlash(rel))
+	}
+	want := []string{"a.star", "b/c.star", "inner/d.star"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Files = %v, want %v", got, want)
+	}
+}
+
+// TestSchema checks that the JSON Schema describes the same properties
+// as the Go types.
+func TestSchema(t *testing.T) {
+	data, err := os.ReadFile("starlark-project.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(data, &schema); err != nil {
+		t.Fatal(err)
+	}
+	props := func(m any) []string {
+		var names []string
+		for k := range m.(map[string]any)["properties"].(map[string]any) {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		return names
+	}
+	jsonNames := func(v any) []string {
+		var names []string
+		typ := reflect.TypeOf(v)
+		for i := 0; i < typ.NumField(); i++ {
+			tag := strings.Split(typ.Field(i).Tag.Get("json"), ",")[0]
+			if tag != "" && tag != "-" {
+				names = append(names, tag)
+			}
+		}
+		sort.Strings(names)
+		return names
+	}
+	defs := schema["$defs"].(map[string]any)
+	for _, test := range []struct {
+		schema any
+		value  any
+	}{
+		{schema, File{}},
+		{defs["package"], Package{}},
+		{defs["predeclared"], Predeclared{}},
+		{defs["dialect"], Dialect{}},
+		{defs["rebuild"], Rebuild{}},
+	} {
+		if got, want := props(test.schema), jsonNames(test.value); !reflect.DeepEqual(got, want) {
+			t.Errorf("schema of %T has properties %v, want %v", test.value, got, want)
+		}
+	}
+}

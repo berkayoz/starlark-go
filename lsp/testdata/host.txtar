@@ -1,0 +1,454 @@
+A made-up host: a garden planner. Its interface modules (host/v1)
+declare about 20 records and dict shapes, with nested shapes,
+asymmetric fields, required fields, non-identifier keys, cross-module
+loads, and docstrings. Its predeclared environment (env/app.stari)
+declares a context record, documented built-ins, and literal-typed
+parameters. The project has two packages, "//" (app) and "@dep" (dep).
+
+-- starlark-project.json --
+{
+  "version": 1,
+  "packages": [
+    {
+      "name": "//",
+      "root": "app",
+      "labels": {"@dep": "dep", "@host": "host/v1", "@env": "env"},
+      "predeclared": [
+        {"files": "tests/**/*.star", "interface": "env/test.stari"},
+        {"files": "**/*.star", "interface": "env/app.stari"}
+      ],
+      "dialect": {"typeSyntax": true, "staticTypeCheck": true}
+    },
+    {
+      "name": "@dep",
+      "root": "dep",
+      "labels": {"@host": "host/v1"}
+    }
+  ]
+}
+-- host/v1/common.stari --
+"""Common types of the garden API."""
+
+type Unit = Literal["g", "kg", "l", "ml"]
+"""A unit of measure."""
+
+class Quantity(Mapping[str, Any]):
+    """A Quantity is an amount with a unit."""
+
+    amount: Required[float]
+    """The amount."""
+
+    unit: Unit
+    """The unit of the amount."""
+
+class QuantityDict(TypedDict, total=False):
+    """The dict form of Quantity."""
+
+    amount: Required[float]
+    unit: Unit
+
+class Metadata(Mapping[str, Any]):
+    """Metadata identifies an object."""
+
+    name: Required[str]
+    """The name of the object."""
+
+    labels: dict[str, str]
+    """Labels of the object."""
+
+    @overload
+    def __getitem__(self, key: Literal["x-owner"]) -> str | None:
+        """The owner of the object."""
+    @overload
+    def __setitem__(self, key: Literal["x-owner"], value: str | None) -> None: ...
+
+class MetadataDict(TypedDict, total=False):
+    name: Required[str]
+    labels: dict[str, str]
+
+Annotations = TypedDict("Annotations", {"x-owner": str, "x-team": str}, total=False)
+
+class Labeled(Mapping[str, Any]):
+    """Labeled is the base of objects with metadata."""
+
+    @property
+    def metadata(self) -> Metadata:
+        """The metadata."""
+    @metadata.setter
+    def metadata(self, value: Metadata | MetadataDict) -> None: ...
+-- host/v1/garden.stari --
+"""The garden API."""
+
+load("//common.stari", "Labeled", "Metadata", "MetadataDict", "Quantity", "QuantityDict", "Unit")
+
+type Season = Literal["spring", "summer", "autumn", "winter"]
+"""A season of the year."""
+
+type PlantKind = Literal["tomato", "basil", "mint", "carrot"]
+
+class Garden(Labeled):
+    """A Garden is a set of beds."""
+
+    @property
+    def spec(self) -> GardenSpec | None:
+        """The desired state of the garden."""
+    @spec.setter
+    def spec(self, value: GardenSpec | GardenSpecDict | None) -> None: ...
+
+    status: GardenStatus | None
+    """The observed state."""
+
+class GardenSpec(Mapping[str, Any]):
+    """GardenSpec describes a garden."""
+
+    beds: list[Bed] | None
+    """The beds of the garden."""
+
+    @property
+    def schedule(self) -> Schedule | None:
+        """When to water."""
+    @schedule.setter
+    def schedule(self, value: Schedule | ScheduleDict | None) -> None: ...
+
+    season: Season | None
+
+class GardenSpecDict(TypedDict, total=False):
+    beds: list[Bed | BedDict]
+    """The beds of the garden."""
+    schedule: Schedule | ScheduleDict | None
+    season: Season | None
+
+class GardenStatus:
+    healthy: bool
+    harvests: list[Harvest]
+
+class Bed(Mapping[str, Any]):
+    """A Bed is a strip of soil."""
+
+    name: Required[str]
+    """The name of the bed."""
+
+    plants: list[Plant] | None
+    """The plants of the bed."""
+
+    @property
+    def soil(self) -> Soil | None:
+        """The soil."""
+    @soil.setter
+    def soil(self, value: Soil | SoilDict | None) -> None: ...
+
+    def area(self, unit: Unit = "m") -> float:
+        """Area returns the area of the bed.
+
+        Args:
+          unit: The unit of the result.
+        """
+
+class BedDict(TypedDict, total=False):
+    """The dict form of Bed."""
+
+    name: Required[str]
+    """The name of the bed."""
+    plants: list[Plant | PlantDict]
+    """The plants of the bed."""
+    soil: Soil | SoilDict | None
+
+class Plant(Mapping[str, Any]):
+    """A Plant grows in a bed."""
+
+    kind: Required[PlantKind]
+    """The kind of plant."""
+
+    count: int | None
+
+    @property
+    def watering(self) -> Watering | None:
+        """How to water the plant."""
+    @watering.setter
+    def watering(self, value: Watering | WateringDict | None) -> None: ...
+
+class PlantDict(TypedDict, total=False):
+    """The dict form of Plant."""
+
+    kind: Required[PlantKind]
+    """The kind of plant."""
+    count: int | None
+    watering: Watering | WateringDict | None
+
+class Watering(Mapping[str, Any]):
+    amount: Quantity | None
+    every: int | None
+    """Days between waterings."""
+
+class WateringDict(TypedDict, total=False):
+    amount: Quantity | QuantityDict | None
+    every: int | None
+    """Days between waterings."""
+
+class Schedule(Mapping[str, Any]):
+    start: Required[str]
+    seasons: list[Season]
+
+class ScheduleDict(TypedDict, total=False):
+    start: Required[str]
+    seasons: list[Season]
+
+class Soil(Mapping[str, Any]):
+    ph: float | None
+    sensors: list[Sensor]
+
+class SoilDict(TypedDict, total=False):
+    ph: float | None
+    sensors: list[Sensor | SensorDict]
+
+class Sensor:
+    """A Sensor measures the soil."""
+
+    id: Required[str]
+
+class SensorDict(TypedDict, total=False):
+    id: Required[str]
+
+class Harvest:
+    plant: PlantKind
+    weight: Quantity
+
+def new_garden(name: str, *, season: Season = "spring") -> Garden:
+    """New_garden returns an empty garden.
+
+    Args:
+      name: The name of the garden.
+      season: The season to plant in.
+    """
+
+MAX_BEDS: int
+"""The maximum number of beds of a garden."""
+-- host/v1/api.stari --
+"""The public API: re-exports of the garden types."""
+
+load("//garden.stari", _Garden = "Garden", _Bed = "Bed", _Plant = "Plant", _BedDict = "BedDict", "new_garden")
+load("//common.stari", _Quantity = "Quantity")
+
+Garden = _Garden
+Bed = _Bed
+Plant = _Plant
+BedDict = _BedDict
+Quantity = _Quantity
+make_garden = new_garden
+-- env/app.stari --
+"""The predeclared names of the garden planner's files."""
+
+load("@host//api.stari", _Garden = "Garden", _Plant = "Plant", _Bed = "Bed")
+
+Garden = _Garden
+Plant = _Plant
+
+class Context:
+    """The Context of a plan."""
+
+    @property
+    def garden(self) -> Garden:
+        """The garden being planned."""
+
+    mode: Literal["dry-run", "apply"]
+    """The mode of the plan."""
+
+ctx: Context
+"""The current context."""
+
+def plant(name: str, *, kind: Literal["tomato", "basil", "mint", "carrot"], spacing: int = 30) -> Plant:
+    """Plant plants a plant.
+
+    Args:
+      name: The name of the plant.
+      kind: The kind of plant.
+      spacing: The spacing, in centimeters.
+    """
+
+def log(*args: Any) -> None:
+    """Log logs its arguments."""
+-- env/test.stari --
+"""The predeclared names of test files."""
+
+def expect(cond: bool, msg: str = "") -> None:
+    """Expect fails the test unless cond is true."""
+-- dep/dep.star --
+"""Helpers shared by packages."""
+
+def double(n: int) -> int:
+    """Returns twice n."""
+    return n * 2
+-- app/lib/util.star --
+"""Utilities."""
+
+load("@host//api.stari", "Bed", "BedDict")
+
+def bed(name: str, *, plants: list[str] = []) -> BedDict:
+    """Bed returns a bed with plants.
+
+    Args:
+      name: The name of the bed.
+      plants: The kinds of the plants.
+    """
+    return {"name": name}
+
+def water(b: Bed, liters: float = 1.0) -> None:
+    log(b.name, liters)
+
+def unused_helper():
+    pass
+-- app/main.star --
+"""The plan of the garden."""
+
+load("@host//api.stari", "Garden", "Bed", "make_garden")
+load("//lib/util.star", "bed", "water")
+load("@dep//dep.star", "double")
+
+g = ‸make_garden("home")  #@ def: host/v1/garden.stari:137:5 #@ hover: def make_garden(name: str, *, season: Literal["autumn", "spring", "summer", "winter"] = ...) -> Garden
+#@ hover: New_garden returns an empty garden.
+g2 = ‸Garden  #@ def: host/v1/garden.stari:10:7
+#@ hover: class Garden(Labeled)
+#@ hover: A Garden is a set of beds.
+spec = g.‸spec  #@ hover: (field) Garden.spec: GardenSpec | None
+#@ hover: Accepts `GardenSpec | GardenSpecDict | None` on assignment.
+#@ hover: The desired state of the garden.
+#@ hover: [`GardenSpec`](file://
+#@ def: host/v1/garden.stari:14:9 #@ typedef: host/v1/garden.stari:22:7
+g.‸spec = {"beds": [{"name": "a", "plants": [{"kind": "basil"}]}]}  #@ hover: (field) Garden.spec: GardenSpec | GardenSpecDict | None
+#@ hover!: Accepts
+g.spec = {"‸beds": []}  #@ hover: (key) GardenSpecDict["beds"]: list[Bed | BedDict] #@ def: host/v1/garden.stari:37:5
+#@ hover: The beds of the garden.
+g.spec = {"beds": [{"name": "a", "plants": [{"kind": "‸basil"}]}]}
+#@ complete: tomato, basil, mint, carrot #@ complete!: spring
+g.spec = {"season": "‸summer"}
+#@ complete: spring, summer, autumn, winter
+g.spec = {‸}  #@ complete: "beds", "schedule", "season" #@ insert("beds"): "beds":
+beds = [Bed(name = "b")]
+g.metadata["‸x-owner"] = "me"  #@ hover: (key) Metadata["x-owner"]: str | None #@ hover: The owner of the object.
+#@ def: host/v1/common.stari:31:9
+p = plant("tomato1", kind = "‸mint")
+#@ complete: tomato, basil, mint, carrot #@ detail(tomato): Literal["basil", "carrot", "mint", "tomato"]
+p2 = plant("x", ‸kind = "mint", ‸)  #@ complete: spacing= #@ complete!: kind=, name= #@ detail(spacing=): int
+#@ sig: plant(name: str, *, kind: Literal["basil", "carrot", "mint", "tomato"], spacing: int = ...) -> Plant
+p3 = plant("x", spacing = 1, kind‸ = "mint")  #@ param: kind: Literal["basil", "carrot", "mint", "tomato"] #@ hover: The kind of plant.
+#@ hover: (parameter) kind: Literal["basil", "carrot", "mint", "tomato"] (required)
+#@ def: env/app.stari:21:25
+p4 = plant‸(  #@ diag: missing 2 required arguments
+    ‸)  #@ param: name: str #@ complete: kind=, name=, spacing= #@ detail(kind=): Literal["basil", "carrot", "mint", "tomato"] (required)
+#@ doc(spacing=): The spacing, in centimeters.
+mode = ‸ctx.mode  #@ hover: (predeclared) ctx: Context #@ hover: The current context. #@ def: env/app.stari:18:1
+#@ typedef: env/app.stari:8:7
+m2 = ctx.‸mode  #@ hover: The mode of the plan. #@ def: env/app.stari:15:5
+
+def tend(g: Garden):
+    spec = g.spec
+    if spec != None:
+        beds = spec.beds
+        if beds != None:
+            for ‸b in beds:  #@ typedef: host/v1/garden.stari:46:7 #@ hover: b: Bed
+                water(b, liters = 2.0)
+                water(b, ‸liters = 1.0)  #@ def: app/lib/util.star:14:19 #@ hover: (parameter) liters: float
+
+x = ‸double(2)  #@ def: dep/dep.star:3:5 #@ hover: Returns twice n.
+sprout = {"🌱": "é"}; d2 = ‸double(len(sprout))  #@ hover: Returns twice n. #@ highlight: 5:25, 52:5, 53:27
+y = ‸dubble(2)  #@ diag: undefined: dubble (did you mean double?) #@ fix: Change to double
+z = bed("b1", plants = ["‸"])
+w = ‸bed  #@ refs: app/lib/util.star:5:5, app/main.star:4:26, app/main.star:55:5, app/main.star:56:5, app/tests/main_test.star:3:26, app/tests/main_test.star:5:1
+#@ rename(make_bed): app/lib/util.star:5:5, app/main.star:4:26, app/main.star:55:5, app/main.star:56:5, app/tests/main_test.star:3:26, app/tests/main_test.star:5:1
+v: ‸Garden = make_garden("v")  #@ def: host/v1/garden.stari:10:7 #@ hover: class Garden(Labeled)
+
+def soil(t: Garden["spec.beds[].‸soil"]) -> None:  #@ hover: type Garden["spec.beds[].soil"] = Soil
+    #@ def: host/v1/garden.stari:56:9
+    pass
+
+q = g‸.spek  #@ diag: does not have field 'spek' (did you mean 'spec'?)
+#@ fix: Change to spec
+a = ‸Bed  #@ norename: interface file
+b2 = ‸ctx  #@ norename: predeclared
+c = ‸len  #@ norename: built-in
+-- app/c12.star --
+load("@host//api.stari", "Garden")
+g = Garden()
+owner = g.metadata["‸"]
+#@ complete: x-owner #@ anydiags: yes
+s = "abc".‸up  #@ complete: upper, startswith #@ complete!: name
+u: Garden["spec.beds[].‸"] = None
+#@ complete: spec.beds[].name, spec.beds[].plants, spec.beds[].plants[], spec.beds[].soil
+-- app/c11.star --
+load("@host//api.stari", "Garden")
+g = Garden()
+g.spec = {"beds": [{"name": "a", "‸"}]}
+#@ complete: plants, soil #@ complete!: name #@ anydiags: yes
+-- app/c1.star --
+load("@host//api.stari", "Garden")
+g: Garden = Garden()
+g.spec = {"beds": [{"name": "a", "plants": [{"‸"}]}]}
+#@ anydiags: yes #@ complete: kind, count, watering #@ detail(kind): Literal["basil", "carrot", "mint", "tomato"] (required)
+#@ doc(kind): The kind of plant.
+-- app/c2.star --
+load("@host//api.stari", "Bed", "BedDict")
+beds: list[Bed | BedDict] = [Bed(name = "b")]
+beds[0] = {"‸"}
+#@ anydiags: yes #@ complete: name, plants, soil
+-- app/c3.star --
+load("@host//api.stari", "Garden")
+g = Garden()
+g.metadata.‸
+#@ anydiags: yes #@ complete: name, labels #@ detail(name): str
+-- app/c4.star --
+p4 = plant(‸
+#@ anydiags: yes #@ param: name: str #@ complete: kind=, name=, spacing=
+-- app/c5.star --
+load("@host//api.stari", "Garden")
+p = plant("x", kind = "basil", ‸
+#@ anydiags: yes #@ param: spacing: int = ... #@ complete: spacing= #@ complete!: kind=
+-- app/c6.star --
+load("@host//api.stari", "Garden")
+g = Garden()
+x = g.spec.beds[0].pl‸
+#@ complete: plants, name
+-- app/c7.star --
+load("@host//‸
+#@ anydiags: yes #@ complete: @host//api.stari, @host//common.stari, @host//garden.stari
+-- app/c8.star --
+load("//‸
+#@ anydiags: yes #@ complete: //lib/, //main.star
+-- app/c9.star --
+load("@host//api.stari", "Garden", "‸
+#@ anydiags: yes #@ complete: Bed, Plant, make_garden #@ complete!: Garden #@ detail(Bed): type
+-- app/c10.star --
+load("@host//api.stari", "Garden")
+x = Gar‸
+#@ anydiags: yes #@ complete: Garden, GardenSpec #@ detail(GardenSpec): load from @host//garden
+y = MAX‸
+#@ import(MAX_BEDS): load("@host//garden", "MAX_BEDS")
+z = make_‸
+#@ complete: make_garden #@ import(make_garden): , "make_garden"
+def f(x: Gard‸) -> None: pass
+#@ complete: Garden, Mapping, Literal
+-- app/tests/main_test.star --
+"""Tests."""
+
+load("//lib/util.star", "bed")
+
+bed("t")
+‸expect(True, msg = "ok")  #@ hover: Expect fails the test unless cond is true.
+‸plant  #@ diag: undefined: plant
+-- app/lib/more.star --
+"""More utilities: an error-free module."""
+
+load("@host//api.stari", "Plant")
+
+def ‸grow(p: Plant) -> int:  #@ incoming: tend #@ outgoing: helper
+    return helper(p) + 1
+
+def helper(p: Plant) -> int:
+    return p.count or 0
+
+def tend(p: Plant) -> int:
+    return grow(p)
+#@ symbols: grow:func helper:func tend:func
+-- app/broken.star --
+load("@host//api.stari", "Garden", "‸Nope")  #@ diag: does not contain
+‸load("@nowhere//x.star", "y")  #@ diag: unknown repository
+‸load("//missing.star", "z")  #@ diag: not found

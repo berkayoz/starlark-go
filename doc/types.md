@@ -50,13 +50,16 @@ y = cast(list[int], x)   # static assertion; dynamically, just x
   arguments of an application may be types, lists of types
   (`Callable[[int], str]`), dicts of types (`struct[{"x": int}]`),
   `()` (`tuple[()]`), string literals, or `...` (`tuple[int, ...]`).
-  Within parentheses, a long union may span several lines:
+  Within parentheses, a long union may span several lines, with `|`
+  at the end of each line but the last (as the formatter, package
+  `syntax/format`, prints it) or at the start of each line but the
+  first:
 
   ```python
   type Value = (
-      int
-      | str
-      | list[str]
+      int |
+      str |
+      list[str]
   )
   ```
 - A string literal argument is passed to the constructor as a
@@ -354,7 +357,10 @@ An `iface.Env` is a static predeclared environment, typically the
 exports of an interface file: its names, their types, and the type
 constructors they denote, which may be used in annotations.
 `iface.Check` resolves and checks a file in such an environment
-without executing anything. Every declaration keeps its position, for
+without executing anything. Resolve errors (such as an undefined name)
+do not prevent it from determining the types of the rest of the file,
+so that tools can work on files being edited; a module with resolve
+errors still fails to load. Every declaration keeps its position, for
 go-to-definition: `Module.ExportPosition`, the `Position` of records,
 dict shapes, aliases and documented callables, and the `Pos` of fields
 and keys.
@@ -634,12 +640,25 @@ implementation (see `starlark/builtin_signatures.go`).
   `iface.Module` (a `types.LoadableModule`, with `ExportDoc`,
   `ExportPosition`, `ExportBinding`, `Errors`), `iface.Env`,
   `iface.NewEnv`, `iface.Check`, `iface.Cache`, `iface.FileOptions`.
+- `types.Infer(file, table, module)` returns a `types.Info`, the type
+  information that tools such as language servers need: the inferred
+  type of each expression (`TypeOf`), the type expected of it
+  (`ExpectedType`), and the types of variables (`BindingType`). Unlike
+  `Check`, it infers the types of all code, annotated or not (so the
+  variables of unannotated code take the types of their first
+  assignments), reports no errors, and works on a copy of the table,
+  so it may run concurrently with other uses of the table.
 - Package `go.starlark.net/types/stubgen` writes interface files from
   Go types (`stubgen.Write` of a `stubgen.Module` of `stubgen.Entry`
   values, with a `stubgen.Resolver` for the types of other modules),
   and compares Go types with those loaded from interface files
   (`stubgen.Compare`, `stubgen.CompareModule`), like mypy's stubtest.
   A type that an interface file cannot express is an error.
+- Package `go.starlark.net/syntax/format` formats Starlark files as
+  buildifier formats .bzl files (`format.Source(filename, src, opts)`),
+  keeping the string literals of type expressions, which buildtools
+  does not yet parse. It cannot format the class statements and
+  decorators of interface files.
 - `starlark.NewTypedBuiltin(name, fn, t)` creates a built-in function
   with the declared callable type `t` (which may be a
   `types.DocumentedCallable`), which static checking uses for

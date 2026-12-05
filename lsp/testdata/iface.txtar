@@ -1,0 +1,72 @@
+Interface files of the project's own package: navigation inside
+them, re-exports, renaming fields with possible references, symbols,
+organizing loads, and formatting.
+
+-- starlark-project.json --
+{"version": 1, "packages": [{"name": "//", "root": "."}]}
+-- types.stari --
+"""Settings of the app."""
+
+load("//base.stari", "Named", _Color = "Color")
+
+Color = _Color
+"""A re-exported color."""
+
+class Settings(Named):
+    """Settings configures the app."""
+
+    replicas: int
+    """The number of replicas."""
+
+    color: ‸Color | None  #@ def: base.stari:3:6 #@ hover: type Color = Literal["blue", "red"]
+    tags: list[‸Tag]  #@ def: types.stari:18:7
+#@ symbols: Color:var Settings:class{replicas:field color:field tags:field} Tag:class{name:field} make:func
+
+class ‸Tag:  #@ norename: interface file
+    name: str
+
+def make(s: ‸Settings) -> ‸Tag:  #@ def: types.stari:18:7 #@ hover: class Tag
+    """Make makes a tag."""
+-- base.stari --
+"""Base types."""
+
+type Color = Literal["red", "blue"]
+
+class Named:
+    name: Required[str]
+    """The name."""
+-- main.star --
+load("//types.stari", "Settings", "Color", "make")
+
+s = Settings(name = "x", replicas = 2)
+n = s.‸replicas + 1  #@ refs: types.stari:11:5, main.star:3:26, main.star:4:7, main.star:9:14, main.star:12:14
+#@ rename(count): types.stari:11:5, main.star:3:26, main.star:4:7, main.star:9:14 #@ possible: main.star:12:14
+c: ‸Color = "red"  #@ def: base.stari:3:6 #@ refs: base.stari:3:6, types.stari:3:31, types.stari:3:41, types.stari:5:1, types.stari:14:12, main.star:1:36, main.star:6:4, loads.star:3:24, loads.star:6:4
+
+def scale(x: Settings):
+    return x.replicas * 2
+
+def untyped(x):
+    return x.replicas  #@ wsymbols(Sett): Settings@types.stari #@ wsymbols(scal): scale@main.star
+t = ‸make(s)  #@ hover: Make makes a tag.
+-- loads.star --
+load("//types.stari", "make", "Settings")
+load("//base.stari", "Named")
+load("//types.stari", "Color")
+
+x: Settings = Settings(name = "a")
+‸y: Color = "red"  #@ symbols: x:var y:var
+-- want-organize/loads.star --
+load("//types.stari", "Color", "Settings")
+
+x: Settings = Settings(name = "a")
+y: Color = "red"  #@ symbols: x:var y:var
+-- fmt.star --
+load("//types.stari","Settings")
+def f(x:Settings["‸replicas"],y=1) -> None:  #@ hover: type Settings["replicas"] = int
+    return None
+-- want-format/fmt.star --
+load("//types.stari", "Settings")
+
+def f(x: Settings["replicas"], y = 1) -> None:  #@ hover: type Settings["replicas"] = int
+    return None
