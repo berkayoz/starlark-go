@@ -31,6 +31,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.starlark.net/lsp/project"
@@ -60,6 +61,9 @@ type lspSession struct {
 	goodMu   sync.Mutex
 	lastGood map[string][]byte
 
+	// dirReads counts the directories read (for tests).
+	dirReads atomic.Int64
+
 	// forced, if non-nil, is the project of every file.
 	forced *project.File
 
@@ -82,6 +86,7 @@ func newSession() *lspSession {
 		session:  s,
 		overlays: make(map[string]*overlay),
 		disk:     make(map[string]*diskFile),
+		dirs:     make(map[string]*dirListing),
 		memo:     newMemo(),
 	}
 	return s
@@ -100,6 +105,8 @@ type change struct {
 	Overlays map[string]*overlay
 	// Files changed on disk (created, changed, or deleted).
 	Disk []string
+	// Directories whose listings changed (see index.go).
+	Dirs []string
 	// Folders, if non-nil, replaces the workspace folders.
 	Folders []string
 	// Everything discards everything read from disk.
@@ -115,12 +122,14 @@ func (s *lspSession) Update(c change) *snapshot {
 	// Requests on the old snapshot may still read files into it.
 	old.diskMu.Lock()
 	disk := maps.Clone(old.disk)
+	dirs := maps.Clone(old.dirs)
 	old.diskMu.Unlock()
 	next := &snapshot{
 		session:  s,
 		id:       old.id + 1,
 		overlays: maps.Clone(old.overlays),
 		disk:     disk,
+		dirs:     dirs,
 		folders:  old.folders,
 		memo:     newMemo(),
 	}
@@ -137,8 +146,12 @@ func (s *lspSession) Update(c change) *snapshot {
 	for _, name := range c.Disk {
 		delete(next.disk, name)
 	}
+	for _, name := range c.Dirs {
+		delete(next.dirs, name)
+	}
 	if c.Everything {
 		next.disk = make(map[string]*diskFile)
+		next.dirs = make(map[string]*dirListing)
 	}
 	if c.Folders != nil {
 		next.folders = c.Folders
@@ -261,6 +274,11 @@ type fileStamp struct {
 	mod    time.Time
 }
 
+// changed reports whether a file's stamp differs from an earlier one.
+func (st fileStamp) changed(old fileStamp) bool {
+	return st.exists != old.exists || st.size != old.size || !st.mod.Equal(old.mod)
+}
+
 func statFile(name string) fileStamp {
 	fi, err := os.Stat(name)
 	if err != nil {
@@ -282,7 +300,8 @@ type snapshot struct {
 	folders  []string
 
 	diskMu sync.Mutex
-	disk   map[string]*diskFile // shared with other snapshots: entries are immutable
+	disk   map[string]*diskFile   // shared with other snapshots: entries are immutable
+	dirs   map[string]*dirListing // likewise (see index.go)
 
 	memo *memo
 }
@@ -384,7 +403,7 @@ func (s *snapshot) staleDisk() []string {
 	s.diskMu.Unlock()
 	var names []string
 	for name, f := range files {
-		if st := statFile(name); st.exists != f.stamp.exists || st.size != f.stamp.size || !st.mod.Equal(f.stamp.mod) {
+		if statFile(name).changed(f.stamp) {
 			names = append(names, name)
 		}
 	}
@@ -517,21 +536,30 @@ func (s *snapshot) Load(name string) (*iface.Module, error) {
 	}
 	s.memo.mu.Unlock()
 	l.once.Do(func() {
-		defer func() {
-			// A bug in the checker must not bring down the server.
-			if r := recover(); r != nil {
-				l.m, l.err = nil, fmt.Errorf("internal error loading %s: %v", name, r)
-			}
-		}()
-		l.m, l.err = s.Loader().Load(name)
-		s.session.noteLoaded(l.m)
-		if o := s.overlays[name]; o != nil && l.m != nil && l.m.File != nil {
+		m, err := s.loadModule(name)
+		// memo.modules reads l.m under the lock.
+		s.memo.mu.Lock()
+		l.m, l.err = m, err
+		s.memo.mu.Unlock()
+		s.session.noteLoaded(m)
+		if o := s.overlays[name]; o != nil && m != nil && m.File != nil {
 			s.session.goodMu.Lock()
 			s.session.lastGood[name] = o.Content
 			s.session.goodMu.Unlock()
 		}
 	})
 	return l.m, l.err
+}
+
+// loadModule loads the named file.
+func (s *snapshot) loadModule(name string) (m *iface.Module, err error) {
+	defer func() {
+		// A bug in the checker must not bring down the server.
+		if r := recover(); r != nil {
+			m, err = nil, fmt.Errorf("internal error loading %s: %v", name, r)
+		}
+	}()
+	return s.Loader().Load(name)
 }
 
 // module returns the module of the named file for analysis: the

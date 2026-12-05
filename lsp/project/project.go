@@ -551,33 +551,52 @@ func (f *File) MatchWatch(name string) bool {
 // [Package.Contains]), each in its innermost package, sorted.
 // Directories whose names begin with "." are skipped.
 func (f *File) Files() ([]string, error) {
+	return f.ListFiles(WalkFiles)
+}
+
+// ListFiles is like [File.Files], but lists the files under each
+// package root using the list function, which returns the names of
+// the regular files in a directory tree (such as [WalkFiles]).
+func (f *File) ListFiles(list func(root string) ([]string, error)) ([]string, error) {
 	seen := make(map[string]bool)
 	var files []string
 	for _, p := range f.Packages {
-		err := filepath.WalkDir(p.Root, func(name string, d fs.DirEntry, err error) error {
-			if err != nil {
-				if name == p.Root {
-					return err
-				}
-				return nil
-			}
-			if d.IsDir() {
-				if name != p.Root && strings.HasPrefix(d.Name(), ".") {
-					return filepath.SkipDir
-				}
-				return nil
-			}
+		names, err := list(p.Root)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range names {
 			if seen[name] || f.PackageOf(name) != p || !p.Contains(name) {
-				return nil
+				continue
 			}
 			seen[name] = true
 			files = append(files, name)
-			return nil
-		})
-		if err != nil {
-			return nil, err
 		}
 	}
 	sort.Strings(files)
 	return files, nil
+}
+
+// WalkFiles returns the names of the regular files in the directory
+// tree rooted at root, skipping directories whose names begin with
+// ".".
+func WalkFiles(root string) ([]string, error) {
+	var files []string
+	err := filepath.WalkDir(root, func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if name == root {
+				return err
+			}
+			return nil
+		}
+		if d.IsDir() {
+			if name != root && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		files = append(files, name)
+		return nil
+	})
+	return files, err
 }

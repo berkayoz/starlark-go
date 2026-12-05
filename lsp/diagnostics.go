@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -292,26 +291,14 @@ func (m *mapper) rangeOfLoc(l location) protocol.Range {
 }
 
 // findProjectFiles returns the project files in a directory tree,
-// skipping hidden directories and some well-known large ones.
-func findProjectFiles(dir string) []string {
+// skipping hidden directories and node_modules.
+func findProjectFiles(snap *snapshot, dir string) []string {
+	files, _ := snap.listTree(dir, func(d string) bool { return filepath.Base(d) == "node_modules" })
 	var names []string
-	count := 0
-	filepath.WalkDir(dir, func(name string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			count++
-			base := d.Name()
-			if name != dir && (strings.HasPrefix(base, ".") || base == "node_modules") || count > 20000 {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.Name() == project.FileName {
+	for _, name := range files {
+		if filepath.Base(name) == project.FileName {
 			names = append(names, name)
 		}
-		return nil
-	})
+	}
 	return names
 }

@@ -6,9 +6,9 @@ package lsp
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -707,22 +707,12 @@ func (s *server) reachableModules(snap *snapshot, from string, pkg *project.Pack
 		}
 	}
 	for _, repo := range pkg.Repos() {
-		dir := pkg.Labels[repo]
-		filepath.WalkDir(dir, func(name string, d os.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			if d.IsDir() {
-				if name != dir && strings.HasPrefix(d.Name(), ".") {
-					return filepath.SkipDir
-				}
-				return nil
-			}
+		names, _ := snap.listTree(pkg.Labels[repo], nil)
+		for _, name := range names {
 			if isStarlark(name) {
 				add(name)
 			}
-			return nil
-		})
+		}
 	}
 	sort.Strings(files)
 	var out []reachable
@@ -832,21 +822,24 @@ func (c *completer) completeLabel(typed string) {
 		dirPart = rest[:i+1]
 	}
 	dir := filepath.Join(base, filepath.FromSlash(strings.ReplaceAll(strings.TrimSuffix(dirPart, ":"), ":", "/")))
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	l := c.a.snap.readDir(dir)
+	if l.err != nil {
 		return
 	}
-	for _, e := range entries {
-		name := e.Name()
-		if strings.HasPrefix(name, ".") {
-			continue
-		}
-		full := filepath.Join(dir, name)
-		switch {
-		case e.IsDir():
+	for _, name := range l.dirs {
+		if !strings.HasPrefix(name, ".") {
 			label := prefix + dirPart + name + "/"
 			c.add(label, protocol.CompletionItemKindFolder, "", "", start, label, "1")
-		case isStarlark(name) && full != c.a.name:
+		}
+	}
+	files := slices.Clone(l.files)
+	for name := range c.a.snap.overlays {
+		if filepath.Dir(name) == dir && !slices.Contains(files, filepath.Base(name)) {
+			files = append(files, filepath.Base(name)) // open, not yet saved
+		}
+	}
+	for _, name := range files {
+		if !strings.HasPrefix(name, ".") && isStarlark(name) && filepath.Join(dir, name) != c.a.name {
 			label := prefix + dirPart + name
 			c.add(label, protocol.CompletionItemKindModule, "", "", start, label, "0")
 		}

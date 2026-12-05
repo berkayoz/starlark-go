@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -212,6 +213,57 @@ func TestRefreshWithoutWatchers(t *testing.T) {
 	var syms []protocol.SymbolInformation
 	c.call(protocol.MethodWorkspaceSymbol, map[string]any{"query": "new"}, &syms)
 	c.waitDiagnostics(a, 1)
+}
+
+// TestDirectoryIndex checks that workspace requests reuse the listings
+// of the directories that have not changed, and notice new files.
+func TestDirectoryIndex(t *testing.T) {
+	dir := tempDir(t)
+	writeFiles(t, dir, []archiveFile{
+		{"a.star", "def alpha() -> None: pass\n"},
+		{"sub/b.star", "def beta() -> None: pass\n"},
+		{"sub/deep/c.star", "def gamma() -> None: pass\n"},
+	})
+	// Make the directories look old, so that their listings are
+	// trusted (see staleDirs).
+	old := time.Now().Add(-time.Hour)
+	for _, d := range []string{"sub/deep", "sub", "."} {
+		if err := os.Chtimes(filepath.Join(dir, d), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := newClient(t, dir, clientOptions{})
+	symbols := func(q string) []string {
+		var syms []protocol.SymbolInformation
+		c.call(protocol.MethodWorkspaceSymbol, map[string]any{"query": q}, &syms)
+		var names []string
+		for _, s := range syms {
+			names = append(names, s.Name)
+		}
+		return names
+	}
+	if got := symbols("gamma"); !slices.Contains(got, "gamma") {
+		t.Fatalf("symbols = %v, want gamma", got)
+	}
+	reads := c.server.session.dirReads.Load()
+	symbols("gamma")
+	if n := c.server.session.dirReads.Load(); n != reads {
+		t.Errorf("a second request read %d directories, want 0", n-reads)
+	}
+	// A new file, not reported by the client, is found; only its
+	// directory is read again.
+	writeFiles(t, dir, []archiveFile{{"sub/deep/d.star", "def delta() -> None: pass\n"}})
+	if got := symbols("delta"); !slices.Contains(got, "delta") {
+		t.Errorf("symbols = %v, want delta", got)
+	}
+	if n := c.server.session.dirReads.Load(); n != reads+1 {
+		t.Errorf("after a new file, read %d directories, want 1", n-reads)
+	}
+	// A file open in the editor but not saved is found too.
+	c.open(filepath.Join(dir, "sub/e.star"), "def epsilon() -> None: pass\n")
+	if got := symbols("epsilon"); !slices.Contains(got, "epsilon") {
+		t.Errorf("symbols = %v, want epsilon", got)
+	}
 }
 
 func TestMultipleFolders(t *testing.T) {

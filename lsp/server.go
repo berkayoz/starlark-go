@@ -540,7 +540,7 @@ func (s *server) projects(snap *snapshot) []*project.File {
 		}
 	}
 	for _, dir := range snap.Folders() {
-		for _, name := range findProjectFiles(dir) {
+		for _, name := range findProjectFiles(snap, dir) {
 			if p, err := snap.projectOfDir(filepath.Dir(name)); err == nil {
 				add(p)
 			}
@@ -577,7 +577,7 @@ func (s *server) loadWorkspace() {
 			continue
 		}
 		s.withProgress("Loading "+displayName(p), func(report func(msg string, pct uint32)) {
-			files, err := p.Files()
+			files, err := p.ListFiles(snap.lister)
 			if err != nil {
 				s.logf("listing files of %s: %v", p.Path, err)
 			}
@@ -630,7 +630,7 @@ func (s *server) withProgress(title string, f func(report func(msg string, pct u
 
 // filesChanged handles changes to files on disk.
 func (s *server) filesChanged(changes []protocol.FileEvent) {
-	var names []string
+	var names, dirs []string
 	projectChanged := false
 	for _, c := range changes {
 		name := uriToPath(c.URI)
@@ -638,6 +638,11 @@ func (s *server) filesChanged(changes []protocol.FileEvent) {
 			continue
 		}
 		names = append(names, name)
+		if c.Type != protocol.FileChangeTypeChanged {
+			// A created or deleted file (or directory) changes the
+			// listing of its directory.
+			dirs = append(dirs, filepath.Dir(name), name)
+		}
 		if filepath.Base(name) == project.FileName {
 			projectChanged = true
 		}
@@ -646,7 +651,7 @@ func (s *server) filesChanged(changes []protocol.FileEvent) {
 		return
 	}
 	old := s.session.snapshot()
-	snap := s.session.Update(change{Disk: names})
+	snap := s.session.Update(change{Disk: names, Dirs: dirs})
 	if projectChanged {
 		s.mu.Lock()
 		for _, name := range names {
@@ -771,18 +776,23 @@ func (s *server) registerWatchers(snap *snapshot, projs []*project.File) {
 	s.mu.Unlock()
 }
 
-// refreshDisk checks whether the files read from disk have changed,
-// if the client does not report changes to them. It is called on
-// events after which stale contents would be noticed: when a file is
-// opened or saved, and before requests about the whole workspace.
+// refreshDisk checks whether the directories listed (see index.go)
+// and, if the client does not report changes to files, the files read
+// from disk have changed. It is called on events after which stale
+// contents would be noticed: when a file is opened or saved, and
+// before requests about the whole workspace.
 func (s *server) refreshDisk() {
 	s.mu.Lock()
 	watching := s.watching
 	s.mu.Unlock()
+	snap := s.session.snapshot()
+	if dirs := snap.staleDirs(); len(dirs) > 0 {
+		s.session.Update(change{Dirs: dirs})
+	}
 	if watching {
 		return
 	}
-	names := s.session.snapshot().staleDisk()
+	names := snap.staleDisk()
 	if len(names) == 0 {
 		return
 	}

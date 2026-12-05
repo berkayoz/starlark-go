@@ -562,12 +562,23 @@ The server:
 ## Architecture
 
 As in gopls, the server's state is a sequence of immutable snapshots
-(`lsp.Session`, `lsp.Snapshot`).
+(in `lsp/snapshot.go`).
 
 - **Snapshots.** Every change (an edit, a file changed on disk, a
   rebuild) makes a new snapshot from the previous one. A snapshot holds
   the contents of open files and memoizes what it reads from disk, the
   project files it finds, and the modules it loads.
+- **Directory index.** The file lists that references, rename,
+  workspace symbols, auto-import and load-label completion need come
+  from directory listings that are memoized like file contents. They
+  are shared with later snapshots until the directory changes. Before
+  those requests, and when a file is opened or saved, the server
+  compares each listed directory's modification time with the one
+  recorded, and reads again only the directories that changed. A
+  directory listed less than two seconds after it last changed is
+  always read again, in case the file system's clock is coarse.
+  Reported creations and deletions of files also drop the listings of
+  their directories. Open files that haven't been saved are included.
 - **Requests.** A request runs on the snapshot that was current when
   it arrived, concurrently with later messages.
 - **Caching.** Parsing, resolving and type-checking are cached in an

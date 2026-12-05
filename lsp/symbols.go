@@ -173,7 +173,7 @@ func (s *server) workspaceSymbol(ctx context.Context, snap *snapshot, p *protoco
 	seen := make(map[string]bool)
 	var files []string
 	for _, proj := range s.projects(snap) {
-		names, _ := proj.Files()
+		names, _ := proj.ListFiles(snap.lister)
 		for _, pkg := range proj.Packages {
 			for _, r := range s.reachableModules(snap, filepath.Join(pkg.Root, "x.star"), pkg) {
 				names = append(names, r.path)

@@ -161,7 +161,7 @@ func (s *server) searchFiles(snap *snapshot, name string) []string {
 	}
 	add(name)
 	if proj, err := snap.Project(name); err == nil {
-		if fs, err := proj.Files(); err == nil {
+		if fs, err := proj.ListFiles(snap.lister); err == nil {
 			for _, f := range fs {
 				add(f)
 			}
