@@ -61,6 +61,6 @@ declaration of its type. It has no default key binding; bind
 
 ## Testing
 
-[TESTING.md](TESTING.md) is a checklist for testing the client and the
-server by hand, with the example workspace in [`example/`](example), on
-Linux, macOS and Windows.
+`TESTING.md`, in this folder of the repository, is a checklist for
+testing the client and the server by hand, with the example workspace
+in `example/`, on Linux, macOS and Windows.

@@ -1,0 +1,4 @@
+example/**
+TESTING.md
+*.vsix
+.gitignore
