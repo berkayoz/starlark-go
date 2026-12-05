@@ -1,0 +1,26 @@
+Features keep working in a file with a syntax error elsewhere: the
+statements that do not parse are blanked out (see repair.go).
+
+-- a.star --
+def greet(name: str) -> str:
+    return "hi " + name
+
+x = greet‸("bob")  #@ hover: def greet(name: str) -> str #@ def: a.star:1:5
+
+y = foo(1,
+
+‸def other(n: int) -> int:  #@ diag: got def, want primary expression
+    return n
+
+z = oth‸er(1)  #@ hover: def other(n: int) -> int #@ def: a.star:8:5
+w = gree‸t  #@ refs: a.star:1:5, a.star:4:5, a.star:12:5
+v = gre‸  #@ complete: greet
+-- b.star --
+def f(n: int) -> int:
+    return n +‸
+#@ diag: got newline, want primary expression
+
+def g(s: str) -> str:
+    return s
+
+r = ‸g("x")  #@ hover: def g(s: str) -> str

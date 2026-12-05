@@ -158,7 +158,7 @@ func (a *analysis) tolerant(off int) (*analysis, syntax.Position, bool) {
 		name := a.name
 		return syntax.MakePosition(&name, line, col)
 	}
-	if a.file() != nil {
+	if a.file() != nil && !a.repaired {
 		return a, pos(a.content, off), false
 	}
 	st := scanPrefix(a.content, off)
@@ -191,6 +191,16 @@ func (a *analysis) tolerant(off int) (*analysis, syntax.Position, bool) {
 		variants = append([][]byte{join(prefix, placeholder, string(a.content[off:]))}, variants...)
 	}
 	for _, v := range variants {
+		b, err := a.snap.analyzeContent(a.name, v)
+		if err == nil && b.file() != nil {
+			return b, pos(v, off), true
+		}
+	}
+	// The file has a syntax error elsewhere: repair the other
+	// statements of the first variant.
+	_, pkg := a.snap.Package(a.name)
+	good := a.snap.session.goodContent(a.name)
+	if v := repair(a.name, variants[0], good, off, pkg.Options()); v != nil {
 		b, err := a.snap.analyzeContent(a.name, v)
 		if err == nil && b.file() != nil {
 			return b, pos(v, off), true

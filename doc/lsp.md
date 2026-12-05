@@ -345,6 +345,18 @@ the file in which the cursor holds a placeholder identifier, followed
 by whatever closes the open brackets and string, and `: None` at a
 dict key.
 
+A syntax error elsewhere in the file doesn't switch the features off
+either. For hover, definition, references, completion and the other
+features, the server analyzes a repaired copy of an open file that
+doesn't parse. In that copy, the top-level statements that don't
+parse are replaced by spaces, keeping line breaks, so every other
+position is unchanged. It blanks first the statements changed since
+the last version of the file that parsed, then the statement of each
+remaining error. If an error is at the start of a statement, it tries
+the statement before it first, which is where an unclosed bracket
+usually is. Diagnostics still come from the file itself, so only the
+syntax error is reported until it is fixed.
+
 ### Hover
 
 Hover returns Markdown: a `starlark` code block with the declaration
@@ -591,6 +603,10 @@ integrations.
 - **Completing incomplete code with a placeholder.** The Starlark
   parser doesn't recover from errors, and the dict-key, keyword and
   string completions above need the syntax tree around the cursor.
+  For the same reason, the server blanks out the top-level statements
+  that don't parse, instead of answering from the last version that
+  parsed. That keeps positions the same in both copies, so no edit
+  mapping is needed, and the rest of the file stays current.
 - **`types.Infer`.** This infers the types of unannotated code for
   tools, without reporting errors in it, because hover and completion
   in unannotated user code are the main use of the server.

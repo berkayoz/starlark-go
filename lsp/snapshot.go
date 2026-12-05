@@ -53,6 +53,11 @@ type lspSession struct {
 	latestMu sync.Mutex
 	latest   map[string]*iface.Module
 
+	// lastGood holds the last contents of each open file that
+	// parsed, to locate the statements to repair (see repair.go).
+	goodMu   sync.Mutex
+	lastGood map[string][]byte
+
 	// forced, if non-nil, is the project of every file.
 	forced *project.File
 
@@ -67,6 +72,7 @@ func newSession() *lspSession {
 		cache:    iface.NewCache(),
 		infos:    make(map[*iface.Module]*types.Info),
 		latest:   make(map[string]*iface.Module),
+		lastGood: make(map[string][]byte),
 		projects: make(map[[32]byte]*projectResult),
 	}
 	s.cur = &snapshot{
@@ -114,6 +120,9 @@ func (s *lspSession) Update(c change) *snapshot {
 	for name, o := range c.Overlays {
 		if o == nil {
 			delete(next.overlays, name)
+			s.goodMu.Lock()
+			delete(s.lastGood, name)
+			s.goodMu.Unlock()
 		} else {
 			next.overlays[name] = o
 		}
@@ -176,6 +185,14 @@ func (s *lspSession) noteLoaded(m *iface.Module) {
 	s.latestMu.Lock()
 	s.latest[m.Path] = m
 	s.latestMu.Unlock()
+}
+
+// goodContent returns the last contents of the open file that
+// parsed, or nil.
+func (s *lspSession) goodContent(name string) []byte {
+	s.goodMu.Lock()
+	defer s.goodMu.Unlock()
+	return s.lastGood[name]
 }
 
 // info returns the type information of a module (nil if it has no
@@ -246,6 +263,7 @@ type snapshot struct {
 type memo struct {
 	mu       sync.Mutex
 	loads    map[string]*loadOnce
+	repairs  map[string]*loadOnce      // modules of repaired files (see repair.go)
 	projects map[string]*projectLookup // by directory
 	loader   *iface.Loader
 }
@@ -266,6 +284,7 @@ type projectLookup struct {
 func newMemo() *memo {
 	return &memo{
 		loads:    make(map[string]*loadOnce),
+		repairs:  make(map[string]*loadOnce),
 		projects: make(map[string]*projectLookup),
 	}
 }
@@ -459,8 +478,45 @@ func (s *snapshot) Load(name string) (*iface.Module, error) {
 		}()
 		l.m, l.err = s.Loader().Load(name)
 		s.session.noteLoaded(l.m)
+		if o := s.overlays[name]; o != nil && l.m != nil && l.m.File != nil {
+			s.session.goodMu.Lock()
+			s.session.lastGood[name] = o.Content
+			s.session.goodMu.Unlock()
+		}
 	})
 	return l.m, l.err
+}
+
+// module returns the module of the named file for analysis: the
+// module of its repaired version if it is open and does not parse
+// (see repair.go). The second result reports whether it was repaired.
+func (s *snapshot) module(name string) (*iface.Module, bool, error) {
+	m, err := s.Load(name)
+	if err != nil || m.File != nil {
+		return m, false, err
+	}
+	o := s.overlays[name]
+	if o == nil {
+		return m, false, nil
+	}
+	s.memo.mu.Lock()
+	l := s.memo.repairs[name]
+	if l == nil {
+		l = new(loadOnce)
+		s.memo.repairs[name] = l
+	}
+	s.memo.mu.Unlock()
+	l.once.Do(func() {
+		good := s.session.goodContent(name)
+		_, pkg := s.Package(name)
+		if v := repair(name, o.Content, good, -1, pkg.Options()); v != nil {
+			l.m, l.err = s.LoadContent(name, v)
+		}
+	})
+	if l.err != nil || l.m == nil || l.m.File == nil {
+		return m, false, nil
+	}
+	return l.m, true, nil
 }
 
 // LoadContent returns the module of the named file with the

@@ -84,7 +84,7 @@ func (a *analysis) symbolOf(t *target) *symbol {
 				return &symbol{kind: symField, name: t.name, key: posKeyOf(f.pos), decl: a.snap.pointLoc(f.pos)}
 			}
 		}
-		m, err := a.snap.Load(l.start.Filename())
+		m, _, err := a.snap.module(l.start.Filename())
 		if err != nil || m.File == nil {
 			return nil
 		}

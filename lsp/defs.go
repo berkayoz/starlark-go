@@ -20,6 +20,10 @@ type analysis struct {
 	content []byte
 	mod     *iface.Module // nil if the file could not be read
 	info    *types.Info   // nil if the file has no type information
+
+	// repaired reports whether mod is the module of a repaired
+	// version of content (see repair.go), with the same positions.
+	repaired bool
 }
 
 func (s *snapshot) analyze(name string) (*analysis, error) {
@@ -27,11 +31,11 @@ func (s *snapshot) analyze(name string) (*analysis, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, err := s.Load(name)
+	m, repaired, err := s.module(name)
 	if err != nil {
 		return nil, err
 	}
-	return &analysis{snap: s, name: name, content: content, mod: m, info: s.session.info(m)}, nil
+	return &analysis{snap: s, name: name, content: content, mod: m, info: s.session.info(m), repaired: repaired}, nil
 }
 
 // analyzeContent analyzes the named file with modified contents.
@@ -153,7 +157,7 @@ func (s *snapshot) pointLoc(p syntax.Position) location {
 	if !p.IsValid() {
 		return location{}
 	}
-	if m, err := s.Load(p.Filename()); err == nil && m.File != nil {
+	if m, _, err := s.module(p.Filename()); err == nil && m.File != nil {
 		path := pathAt(m.File, p)
 		if n := innermost(path); n != nil {
 			switch n := n.(type) {
@@ -299,7 +303,7 @@ func (s *snapshot) paramDecl(callee types.Type, name string) location {
 	if !p.IsValid() {
 		return location{}
 	}
-	m, err := s.Load(p.Filename())
+	m, _, err := s.module(p.Filename())
 	if err != nil || m.File == nil {
 		return location{}
 	}
