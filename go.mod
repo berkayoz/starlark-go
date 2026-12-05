@@ -11,3 +11,5 @@ require (
 )
 
 require github.com/bazel-contrib/buildtools/v10 v10.2.0
+
+require go.yaml.in/yaml/v3 v3.0.4

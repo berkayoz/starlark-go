@@ -418,7 +418,13 @@ func (tg *tagger) funcType(def *syntax.DefStmt, fn *resolve.Function) (*GeneralC
 		types = append(types, t)
 	}
 	if def.ResultType != nil {
-		result = tg.typ(def.ResultType)
+		// The result of a property, or of the __getitem__ of a key,
+		// declares a field, so it may be Required[T].
+		if kind, _ := decoratorKind(def); kind == "property" || kind == "overload" && def.Name.Name == "__getitem__" {
+			result, _ = tg.fieldType(def.ResultType)
+		} else {
+			result = tg.typ(def.ResultType)
+		}
 	}
 	return NewCallable(names, types, numPosOnly, numPosOrKw, mandatory, varargs, kwargs, result), annots
 }
