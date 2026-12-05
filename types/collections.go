@@ -699,7 +699,35 @@ func (t *MappingType) ElemType() Type  { return t.key }
 func (t *MappingType) String() string {
 	return "Mapping[" + t.key.String() + ", " + t.value.String() + "]"
 }
-func (t *MappingType) Lvalue() Type                  { return Mapping(Lvalue(t.key), Lvalue(t.value)) }
+func (t *MappingType) Lvalue() Type { return Mapping(Lvalue(t.key), Lvalue(t.value)) }
+
+// Field returns the type of a method of a Mapping: one of the
+// read-only methods of a dict, get, keys, values, and items. Like
+// dict.get, get accepts any key and returns Any, because its result
+// type depends on whether a default is given. The other methods
+// return new lists of the keys, values, and (key, value) pairs.
+//
+// A host type declared as a Mapping must provide these methods.
+func (t *MappingType) Field(name string, ctx Context) Type {
+	switch name {
+	case "get":
+		return mappingGet
+	case "keys":
+		return NewCallable(nil, nil, 0, 0, nil, nil, nil, ListRvalue(t.key))
+	case "values":
+		return NewCallable(nil, nil, 0, 0, nil, nil, nil, ListRvalue(t.value))
+	case "items":
+		return NewCallable(nil, nil, 0, 0, nil, nil, nil, ListRvalue(Tuple(t.key, t.value)))
+	}
+	return nil
+}
+
+// FieldNames returns the names of the methods of a Mapping.
+func (t *MappingType) FieldNames() []string { return []string{"get", "items", "keys", "values"} }
+
+// mappingGet is the type of Mapping.get.
+var mappingGet = NewCallable([]string{"key", "default"}, []Type{Object, Object}, 2, 2, []bool{true, false}, nil, nil, Any)
+
 func (t *MappingType) Supertypes(ctx Context) []Type { return []Type{Collection(t.key)} }
 func (t *MappingType) AssignableFrom(t2 Type, ctx Context) bool {
 	that, ok := t2.(mappingLike)

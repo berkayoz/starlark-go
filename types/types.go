@@ -271,9 +271,32 @@ func Supertypes(t Type, ctx Context) []Type {
 }
 
 // Field returns the type of the named field of a value of type t, or nil.
+// A type with a Mapping supertype (directly or not) also has the
+// methods of a Mapping (see [MappingType.Field]).
 func Field(t Type, name string, ctx Context) Type {
 	if t, ok := t.(HasFields); ok {
-		return t.Field(name, ctx)
+		if ft := t.Field(name, ctx); ft != nil {
+			return ft
+		}
+	}
+	if m := mappingSupertype(t, ctx, 0); m != nil {
+		return m.Field(name, ctx)
+	}
+	return nil
+}
+
+// mappingSupertype returns a Mapping supertype of t, or nil.
+func mappingSupertype(t Type, ctx Context, depth int) *MappingType {
+	if depth > 10 {
+		return nil // (defensive: supertypes are acyclic)
+	}
+	for _, s := range Supertypes(t, ctx) {
+		if m, ok := s.(*MappingType); ok {
+			return m
+		}
+		if m := mappingSupertype(s, ctx, depth+1); m != nil {
+			return m
+		}
 	}
 	return nil
 }

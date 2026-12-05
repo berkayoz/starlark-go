@@ -24,3 +24,4 @@ u = greet‸(  #@ diag: missing 1 required argument: name
 t = greet‸(  #@ diag: missing 1 required argument: name
     ‸)  #@ complete: name=, times= #@ sig: greet(name: str, *, times: int = ...) -> str #@ param: name: str
 #@ doc(name=): who to greet
+yk = y.‸keys()  #@ complete: get, items, keys, values #@ hover: (method) def keys() -> list[str]

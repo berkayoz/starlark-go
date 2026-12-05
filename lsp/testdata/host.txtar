@@ -366,6 +366,7 @@ q = g‸.spek  #@ diag: does not have field 'spek' (did you mean 'spec'?)
 a = ‸Bed  #@ norename: interface file
 b2 = ‸ctx  #@ norename: predeclared
 c = ‸len  #@ norename: built-in
+owner = g.metadata.‸get("x-owner")  #@ complete: get, items, keys, values, name #@ hover: (method) def Metadata.get(key: object, default: object = ..., /) -> Any
 -- app/c12.star --
 load("@host//api.stari", "Garden")
 g = Garden()

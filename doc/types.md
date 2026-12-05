@@ -88,7 +88,7 @@ See `syntax/grammar.txt` for the grammar.
 | `None`, `bool`, `int`, `float`, `str`, `bytes` | Primitive types (`bytes` is Go-specific). |
 | `list[T]`, `dict[K, V]`, `set[T]` | Mutable collections: invariant in their type arguments. |
 | `tuple[A, B]`, `tuple[()]`, `tuple[T, ...]` | Fixed-length and homogeneous tuples: covariant. |
-| `Collection[T]`, `Sequence[T]`, `Mapping[K, V]` | Read-only views: covariant (`Mapping` is invariant in `K`). |
+| `Collection[T]`, `Sequence[T]`, `Mapping[K, V]` | Read-only views: covariant (`Mapping` is invariant in `K`). A `Mapping` has the read-only methods of a dict (see below). |
 | `Callable`, `Callable[[A, B], R]`, `Callable[..., R]` | Callables. |
 | `struct[{"f": T}]`, `struct[{"f": T}, ...]`, `struct` | Total and partial struct types (structural). `struct` is not predeclared; applications provide it (see `types.StructConstructor`). |
 | `Type` | The type of a reified type, such as a type alias. |
@@ -96,6 +96,22 @@ See `syntax/grammar.txt` for the grammar.
 | records, such as `Probe` | Nominal object types with named fields, defined by applications (`types.Record`) or interface files. |
 | dict shapes, such as `ProbeDict` | Structural types of dicts with known keys, like Python's `TypedDict` (`types.DictShape`). |
 | `T["a.b[]"]` | The type at a path within a record or dict shape `T`. |
+
+A `Mapping[K, V]` has the read-only methods of a dict, as in Python:
+
+- `keys()`, which returns a new `list[K]`;
+- `values()`, which returns a new `list[V]`;
+- `items()`, which returns a new `list[tuple[K, V]]`;
+- `get(key, default = ..., /)`.
+
+Like `dict.get`, `get` accepts any key and returns `Any`. Its result
+type depends on whether a default is given, and Starlark types have
+no overloads to say so. A type whose supertype is a `Mapping`,
+directly or through other supertypes, has these methods too, unless
+it has fields of the same names. A record declared as
+`class Probe(Mapping[str, Any])` is one example. An application
+type, or a record in an interface file, declared to be a `Mapping`
+must provide these methods at run time.
 
 A bare constructor name means its most permissive application: `list`
 means `list[Any]`, `tuple` means `tuple[Any, ...]`.

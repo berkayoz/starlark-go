@@ -2056,3 +2056,22 @@ def f(c: bool, d: ProbeDict | None, k: ProbeKind = "tcp") -> ProbeDict:
 # option:records
 def f(k: ProbeKind = "udp") -> None: ### `parameter 'k' has default value of type 'Literal\["udp"\]', declares 'Literal\["exec", "http", "tcp"\]'`
     pass
+---
+# mapping_methods
+# A Mapping has the read-only methods of a dict.
+def f(m: Mapping[str, int]) -> None:
+    ks: list[str] = m.keys()
+    vs: list[int | float] = m.values()  # a new list, so covariant
+    its: list[tuple[str, int]] = m.items()
+    g: str = m.get("k")  # Any
+    g2: str = m.get("k", 0)
+    b: bool = "k" in m
+    bad: list[int] = m.keys() ### `cannot assign type 'list\[str\]' to 'bad' of type 'list\[int\]'`
+    m.pop("k") ### `'m' of type 'Mapping\[str, int\]' does not have field 'pop'`
+---
+# mapping_methods_supertype option:collections
+# So does a type whose supertype is a Mapping.
+obj: Obj
+x = obj.get("kind")
+ks: list[str] = obj.keys()
+obj.update({}) ### `does not have field 'update'`

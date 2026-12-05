@@ -108,6 +108,12 @@ func fieldOf1(t types.Type, name string) (fieldInfo, bool) {
 	case *types.Record:
 		rf := t.FieldByName(name)
 		if rf == nil {
+			// A method of a supertype, such as Mapping.get.
+			if ft := types.Field(t, name, typeCtx); ft != nil {
+				f.read = ft
+				_, f.method = ft.(types.CallableType)
+				return f, true
+			}
 			return f, false
 		}
 		f.read, f.assign, f.doc, f.required, f.pos, f.method = rf.Type, rf.AssignType, rf.Doc, rf.Required, rf.Pos, rf.Method
@@ -125,6 +131,10 @@ func fieldOf1(t types.Type, name string) (fieldInfo, bool) {
 		return f, false
 	}
 	f.read = ft
+	if _, ok := t.(*types.StructType); !ok {
+		// The callable fields of built-in types are methods.
+		_, f.method = ft.(types.CallableType)
+	}
 	if s, ok := t.(types.HasSetFieldType); ok {
 		f.assign = s.SetFieldType(name, typeCtx)
 	}
