@@ -22,7 +22,9 @@ package lsp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"sort"
 	"sync"
@@ -244,6 +246,7 @@ func (h *hostRunner) run(dir string, triggers []string, gen int) {
 		delete(s.loaded, "host:"+dir)
 		s.mu.Unlock()
 		h.done()
+		s.conn.Notify(methodDataSchemasChanged, struct{}{})
 		s.loadWorkspace()
 		return
 	}
@@ -391,4 +394,67 @@ func (h *hostRunner) idle() bool {
 		}
 	}
 	return true
+}
+
+// Data-file schemas.
+
+// methodDataSchemaFor is the request for the data schema of a file:
+// params {"uri": string}; result null or {"id": string, "name":
+// string, "content": string}, where content is a standalone JSON
+// Schema (see jsonschema.DataSchema) and id identifies it.
+const methodDataSchemaFor = "starlark/dataSchemaFor"
+
+// methodDataSchemasChanged is the notification, from the server, that
+// the data schemas may have changed, after a new answer.
+const methodDataSchemasChanged = "starlark/dataSchemasChanged"
+
+type dataSchemaParams struct {
+	URI protocol.DocumentURI `json:"uri"`
+}
+
+type dataSchemaResult struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
+}
+
+// dataSchemaFor answers starlark/dataSchemaFor, waiting (up to a
+// minute) for the first answer of the file's host.
+func (s *server) dataSchemaFor(ctx context.Context, snap *snapshot, p *dataSchemaParams) (any, error) {
+	name := uriToPath(p.URI)
+	if name == "" {
+		return nil, nil
+	}
+	dir := snap.markerDir(filepath.Dir(name))
+	if dir == "" {
+		return nil, nil
+	}
+	if snap.hosts[dir] == nil {
+		s.hosts.ensure(dir, s.hosts.markerFile(snap, dir))
+		deadline := time.Now().Add(time.Minute)
+		for snap.hosts[dir] == nil {
+			if time.Now().After(deadline) || ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			time.Sleep(20 * time.Millisecond)
+			snap = s.session.snapshot()
+		}
+	}
+	a := snap.hosts[dir]
+	if a.answer == nil {
+		return nil, nil
+	}
+	d := a.answer.DataSchemaFor(dir, name)
+	if d == nil {
+		return nil, nil
+	}
+	data, err := a.answer.DataSchemaJSON(d, s.session.schemas, snap.ReadFile)
+	if err != nil {
+		return nil, err
+	}
+	label := d.Files
+	if d.Schema.File != "" {
+		label = filepath.Base(d.Schema.File)
+	}
+	return &dataSchemaResult{ID: fmt.Sprintf("%x", sha256.Sum256(data))[:16], Name: label, Content: string(data)}, nil
 }

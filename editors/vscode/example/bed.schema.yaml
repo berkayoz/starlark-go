@@ -1,0 +1,28 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: Bed
+description: A bed of the garden.
+type: object
+required: [name]
+properties:
+  name:
+    type: string
+    description: The name of the bed.
+  width:
+    type: string
+    description: The width, such as 120cm or 2m.
+    x-garden-size: true
+  soil:
+    description: The soil of the bed.
+    enum: [clay, loam, sand]
+  rows:
+    type: array
+    description: The rows of the bed.
+    items:
+      type: object
+      properties:
+        plant:
+          type: string
+          description: The plant of the row.
+        count:
+          type: integer
+          default: 10

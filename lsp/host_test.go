@@ -8,6 +8,7 @@ package lsp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -255,5 +256,47 @@ func TestCheckHost(t *testing.T) {
 	writeFiles(t, other, []archiveFile{{"a.star", "x: Mapping[str, int] = {}\n"}})
 	if errs, err := Check([]string{other}, &CheckOptions{Host: commandHost(t)}); err != nil || len(errs) != 0 {
 		t.Errorf("without a marker: %v, %v", errs, err)
+	}
+}
+
+func TestDataSchemaFor(t *testing.T) {
+	dir := tempDir(t)
+	writeFiles(t, dir, []archiveFile{
+		{"starlark-host.json", `{"version": 1, "packages": [{"root": "."}],
+			"schemas": {"rewrites": {"x-garden-size": {"type": null, "anyOf": [{"type": "integer"}, {"type": "string"}]}}},
+			"dataSchemas": [
+				{"files": "beds/*.yaml", "schema": {"file": "bed.schema.yaml", "patch": {"required": ["name"]}}},
+				{"files": "inline.yaml", "schema": {"schema": {"type": "object"}}}
+			]}`},
+		{"bed.schema.yaml", "type: object\nproperties:\n  name: {type: string}\n  size: {type: string, x-garden-size: true}\n"},
+		{"beds/a.yaml", "name: a\n"},
+	})
+	c := newClient(t, dir, clientOptions{host: fileHost})
+	ask := func(file string) *dataSchemaResult {
+		var res *dataSchemaResult
+		c.call(methodDataSchemaFor, map[string]any{"uri": pathToURI(filepath.Join(dir, file))}, &res)
+		return res
+	}
+	// The first request waits for the host's answer.
+	res := ask("beds/a.yaml")
+	if res == nil {
+		t.Fatal("no schema for beds/a.yaml")
+	}
+	var schema map[string]any
+	if err := json.Unmarshal([]byte(res.Content), &schema); err != nil {
+		t.Fatal(err)
+	}
+	size, _ := json.Marshal(schema["properties"].(map[string]any)["size"])
+	if req, _ := json.Marshal(schema["required"]); string(req) != `["name"]` || string(size) != `{"anyOf":[{"type":"integer"},{"type":"string"}]}` {
+		t.Errorf("schema = %s", res.Content)
+	}
+	if res.Name != "bed.schema.yaml" || res.ID == "" {
+		t.Errorf("name, id = %q, %q", res.Name, res.ID)
+	}
+	if res := ask("inline.yaml"); res == nil || res.Content == "" {
+		t.Errorf("no inline schema")
+	}
+	if res := ask("other.yaml"); res != nil {
+		t.Errorf("a schema for other.yaml: %+v", res)
 	}
 }

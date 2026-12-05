@@ -250,6 +250,7 @@ func init() {
 		protocol.MethodCallHierarchyOutgoingCalls:       handler((*server).outgoingCalls),
 		protocol.MethodTextDocumentCodeAction:           handler((*server).codeAction),
 		protocol.MethodTextDocumentFormatting:           handler((*server).formatting),
+		methodDataSchemaFor:                             handler((*server).dataSchemaFor),
 	}
 }
 

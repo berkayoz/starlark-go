@@ -1,0 +1,3 @@
+# The configuration of the made-up garden host. Its presence marks the
+# directory of a project, where the host query runs.
+name: example

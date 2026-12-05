@@ -1,0 +1,6 @@
+name: north
+width: 120cm
+soil: loam
+rows:
+  - plant: tomato
+    count: 6

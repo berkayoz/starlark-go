@@ -5,7 +5,8 @@ of go.starlark.net. It registers a `starlark` language for `.star` files
 and `.stari` interface files, with syntax highlighting (VS Code's built-in
 Python grammar), and starts `starlark-lsp` over stdio; everything else
 (diagnostics, completion, hover, navigation, formatting) lives in the
-server. It is not published.
+server, except the bridge to the YAML extension for data files (below). It
+is not published.
 
 If your settings associate `*.star` with another language (for example
 `"files.associations": {"*.star": "python"}`), remove that association, or
@@ -41,6 +42,27 @@ started for `.star` and `.stari` files whatever their language, though.
   it serves LSP over stdio).
 - `starlark.trace.server`: `off`, `messages`, or `verbose` to log the LSP
   messages.
+- `starlark.host.command` and `starlark.host.markers`: the host query, which
+  tells the server what the program that embeds Starlark knows about a
+  project (its packages, labels, environments and schemas). The command is a
+  list of words, in which `{dir}` is the directory of the nearest marker
+  file above a file, such as `["tool", "starlark-query", "{dir}"]` with
+  `["tool.yaml"]`. Both are *restricted*: since the command is a program,
+  VS Code ignores the values in a workspace's settings until you trust the
+  workspace. See "The host query" in `doc/lsp.md`.
+
+## Data files
+
+If the YAML extension (`redhat.vscode-yaml`) is installed, the client gives
+it the JSON Schemas that the host reports for its YAML data files
+(`dataSchemas` in the host's answer), through the YAML extension's schema
+contributor API: completion, hover and validation in those files follow the
+host's schemas, with the host's merge patches and keyword rewrites applied.
+The YAML extension asks contributors for a file's schema synchronously, so
+the client asks the server (`starlark/dataSchemaFor`) when a YAML file is
+opened and answers from that; a schema that arrives after the file's first
+validation applies from its next edit. Without the YAML extension, nothing
+happens.
 
 Output and errors are in View > Output > "Starlark". Changing the path or
 the arguments restarts the server; after rebuilding the server, run
