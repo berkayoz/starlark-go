@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"go.starlark.net/lsp/host"
 	"go.starlark.net/lsp/internal/jsonrpc2"
 	"go.starlark.net/lsp/protocol"
 )
@@ -93,6 +94,21 @@ type clientOptions struct {
 	watch      bool
 	noMarkdown bool
 	serverOpts *Options
+	host       *host.Config // the host of the default server options
+}
+
+// fileHost is a host whose answer for a directory is the file
+// starlark-host.json in it, which is also its marker: a stand-in for
+// a host's query command in tests.
+var fileHost = &host.Config{
+	Markers: []string{"starlark-host.json"},
+	Func: func(ctx context.Context, dir string) (*host.Answer, error) {
+		data, err := os.ReadFile(filepath.Join(dir, "starlark-host.json"))
+		if err != nil {
+			return nil, err
+		}
+		return host.Parse(data, dir)
+	},
 }
 
 // newClient starts a server and connects a client to it, and
@@ -102,7 +118,7 @@ func newClient(t testing.TB, root string, opts clientOptions) *client {
 	s2cR, s2cW := io.Pipe()
 	sopts := opts.serverOpts
 	if sopts == nil {
-		sopts = &Options{DiagnosticDelay: 5 * time.Millisecond, RebuildDelay: 20 * time.Millisecond}
+		sopts = &Options{DiagnosticDelay: 5 * time.Millisecond, RebuildDelay: 20 * time.Millisecond, QueryDelay: 20 * time.Millisecond, Host: opts.host}
 		if os.Getenv("STARLARK_LSP_TEST_LOG") != "" {
 			sopts.Log = os.Stderr
 		}

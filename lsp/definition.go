@@ -10,6 +10,7 @@ import (
 	"go.starlark.net/lsp/protocol"
 	"go.starlark.net/syntax"
 	"go.starlark.net/types"
+	"go.starlark.net/types/jsonschema"
 )
 
 // protoLoc converts a location (whose positions name its file) to an
@@ -19,12 +20,43 @@ func (s *server) protoLoc(snap *snapshot, l location) (protocol.Location, bool) 
 		return protocol.Location{}, false
 	}
 	name := l.start.Filename()
+	if loc, ok := s.session.schemaLocation(name, int(l.start.Line)); ok {
+		// A declaration of a schema-backed module: its schema.
+		return s.schemaProtoLoc(snap, loc)
+	}
 	content, err := snap.ReadFile(name)
 	if err != nil {
 		return protocol.Location{}, false
 	}
 	m := newMapper(content, s.utf8())
 	return protocol.Location{URI: pathToURI(name), Range: m.rangeOfLoc(l)}, true
+}
+
+// schemaProtoLoc returns the LSP location of a schema location: the
+// token at its line and column (such as a property name), or the
+// start of its line.
+func (s *server) schemaProtoLoc(snap *snapshot, loc jsonschema.Location) (protocol.Location, bool) {
+	if loc.File == "" {
+		return protocol.Location{}, false
+	}
+	content, err := snap.ReadFile(loc.File)
+	if err != nil {
+		content = nil
+	}
+	m := newMapper(content, s.utf8())
+	line, col := max(loc.Line, 1), max(loc.Column, 1)
+	start := m.syntaxOffset(syntax.MakePosition(&loc.File, int32(line), int32(col)))
+	if start < 0 {
+		return protocol.Location{URI: pathToURI(loc.File), Range: protocol.Range{
+			Start: protocol.Position{Line: uint32(line - 1)},
+			End:   protocol.Position{Line: uint32(line - 1)},
+		}}, true
+	}
+	end := start
+	if loc.Column > 0 {
+		end = tokenEnd(content, start)
+	}
+	return protocol.Location{URI: pathToURI(loc.File), Range: m.rangeOf(start, end)}, true
 }
 
 func (s *server) locations(snap *snapshot, locs []location) []protocol.Location {

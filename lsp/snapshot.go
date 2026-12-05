@@ -35,10 +35,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.starlark.net/lsp/host"
 	"go.starlark.net/lsp/project"
-	"go.starlark.net/syntax"
 	"go.starlark.net/types"
 	"go.starlark.net/types/iface"
+	"go.starlark.net/types/jsonschema"
 )
 
 // An lspSession holds the state shared by the snapshots of a server.
@@ -68,6 +69,13 @@ type lspSession struct {
 	// forced, if non-nil, is the project of every file.
 	forced *project.File
 
+	// schemas parses schema sources and memoizes schema-backed
+	// modules (see context.go).
+	schemas *jsonschema.Cache
+	// virtual holds the latest schema-backed module of each of
+	// their (virtual) interface files, for links.
+	virtual sync.Map // file name => *jsonschema.Module
+
 	// projects caches parsed project files by content hash.
 	projMu   sync.Mutex
 	projects map[[32]byte]*projectResult
@@ -86,6 +94,7 @@ func newSession() *lspSession {
 		lastGood: make(map[string][]byte),
 		projects: make(map[[32]byte]*projectResult),
 		known:    make(map[string]bool),
+		schemas:  jsonschema.NewCache(),
 	}
 	s.cur = &snapshot{
 		session:  s,
@@ -116,6 +125,12 @@ type change struct {
 	Folders []string
 	// Everything discards everything read from disk.
 	Everything bool
+	// HostConfig, if non-nil, replaces the host configuration, and
+	// discards the hosts' answers.
+	HostConfig *host.Config
+	// Hosts sets (or, if nil, removes) hosts' answers, by the
+	// directory of the marker.
+	Hosts map[string]*hostAnswer
 }
 
 // Update makes a new snapshot by applying the change to the current
@@ -130,13 +145,15 @@ func (s *lspSession) Update(c change) *snapshot {
 	dirs := maps.Clone(old.dirs)
 	old.diskMu.Unlock()
 	next := &snapshot{
-		session:  s,
-		id:       old.id + 1,
-		overlays: maps.Clone(old.overlays),
-		disk:     disk,
-		dirs:     dirs,
-		folders:  old.folders,
-		memo:     newMemo(),
+		session:    s,
+		id:         old.id + 1,
+		overlays:   maps.Clone(old.overlays),
+		disk:       disk,
+		dirs:       dirs,
+		folders:    old.folders,
+		hostConfig: old.hostConfig,
+		hosts:      maps.Clone(old.hosts),
+		memo:       newMemo(),
 	}
 	for name, o := range c.Overlays {
 		if o == nil {
@@ -160,6 +177,20 @@ func (s *lspSession) Update(c change) *snapshot {
 	}
 	if c.Folders != nil {
 		next.folders = c.Folders
+	}
+	if c.HostConfig != nil {
+		next.hostConfig = c.HostConfig
+		next.hosts = nil
+	}
+	for dir, h := range c.Hosts {
+		if next.hosts == nil {
+			next.hosts = make(map[string]*hostAnswer)
+		}
+		if h == nil {
+			delete(next.hosts, dir)
+		} else {
+			next.hosts[dir] = h
+		}
 	}
 	s.cur = next
 	return next
@@ -314,6 +345,11 @@ type snapshot struct {
 	overlays map[string]*overlay
 	folders  []string
 
+	// hostConfig says how to ask hosts (see package lsp/host), and
+	// hosts holds their answers, by the directory of the marker.
+	hostConfig *host.Config
+	hosts      map[string]*hostAnswer
+
 	diskMu sync.Mutex
 	disk   map[string]*diskFile   // shared with other snapshots: entries are immutable
 	dirs   map[string]*dirListing // likewise (see index.go)
@@ -321,16 +357,27 @@ type snapshot struct {
 	memo *memo
 }
 
+// A hostAnswer is a host's answer for the directory of a marker. It is
+// immutable.
+type hostAnswer struct {
+	dir    string
+	answer *host.Answer  // nil if no query has succeeded
+	proj   *project.File // the package model of answer, or nil
+	data   []byte        // the answer, as JSON, to detect changes
+}
+
 // memo memoizes the work of a snapshot.
 type memo struct {
 	mu       sync.Mutex
-	loads    map[string]*loadOnce
+	loaders  map[string]*ctxLoader     // by context (see context.go)
 	repairs  map[string]*loadOnce      // modules of repaired files (see repair.go)
 	projects map[string]*projectLookup // by directory
-	loader   *iface.Loader
-	// loadedBy maps a file name, without its extension, to the name
-	// of the project file of a file that loaded it.
-	loadedBy map[string]string
+	markers  map[string]string         // directory => directory of its marker, or ""
+	defaults map[string]*project.File  // default projects, by directory
+	schemas  map[string]*schemaOnce    // schema-backed modules, by file name
+	// loadedBy maps a file name, without its extension, to the
+	// context of the first file that loaded it (see context.go).
+	loadedBy map[string]loadCtx
 }
 
 type loadOnce struct {
@@ -348,21 +395,32 @@ type projectLookup struct {
 
 func newMemo() *memo {
 	return &memo{
-		loads:    make(map[string]*loadOnce),
+		loaders:  make(map[string]*ctxLoader),
 		repairs:  make(map[string]*loadOnce),
 		projects: make(map[string]*projectLookup),
-		loadedBy: make(map[string]string),
+		markers:  make(map[string]string),
+		defaults: make(map[string]*project.File),
+		schemas:  make(map[string]*schemaOnce),
+		loadedBy: make(map[string]loadCtx),
 	}
 }
 
 func (m *memo) modules() []*iface.Module {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	loaders := make([]*ctxLoader, 0, len(m.loaders))
+	for _, l := range m.loaders {
+		loaders = append(loaders, l)
+	}
+	m.mu.Unlock()
 	var mods []*iface.Module
-	for _, l := range m.loads {
-		if l.m != nil {
-			mods = append(mods, l.m)
+	for _, cl := range loaders {
+		cl.mu.Lock()
+		for _, l := range cl.loads {
+			if l.m != nil {
+				mods = append(mods, l.m)
+			}
 		}
+		cl.mu.Unlock()
 	}
 	return mods
 }
@@ -388,11 +446,24 @@ func (s *snapshot) OpenFiles() []string {
 
 // ReadFile returns the contents of the named file: its overlay if it
 // is open, or its contents on disk, read once per snapshot (and shared
-// with later snapshots until the file changes).
+// with later snapshots until the file changes). The interface file of
+// a schema-backed module is computed from its schemas.
 func (s *snapshot) ReadFile(name string) ([]byte, error) {
 	if o := s.overlays[name]; o != nil {
 		return o.Content, nil
 	}
+	if m, err, ok := s.schemaModule(name); ok {
+		if err != nil {
+			return nil, err
+		}
+		return m.Source, nil
+	}
+	return s.readDisk(name)
+}
+
+// readDisk returns the contents of the named file on disk, read once
+// per snapshot.
+func (s *snapshot) readDisk(name string) ([]byte, error) {
 	s.diskMu.Lock()
 	f := s.disk[name]
 	s.diskMu.Unlock()
@@ -435,16 +506,26 @@ func (s *snapshot) exists(name string) bool {
 	return err == nil
 }
 
-// Project returns the project of the named file: the project file
-// found by walking up from its directory, or the default project of
-// its directory if there is none. If the project file is invalid, it
-// returns the default project and the error.
+// Project returns the project of the named file:
 //
-// A file with no project file above it that lies in a package root
-// or label directory of a known project (such as generated interface
-// files in a cache directory) belongs to that project; see
-// [snapshot.labelProject].
+//   - the host's answer for the nearest marker above it (see
+//     package lsp/host), if there is one;
+//   - else the project file found by walking up from its directory;
+//   - else, for a file outside every package root but in a directory
+//     of a package of a known project (such as host interface files
+//     in a cache directory), that project (see [snapshot.labelProject]);
+//   - else the default project of its directory.
+//
+// If the project file is invalid, it returns the default project and
+// the error.
 func (s *snapshot) Project(name string) (*project.File, error) {
+	if h := s.hostOf(name); h != nil {
+		if h.proj != nil {
+			return h.proj, nil
+		}
+		// The host has not answered: the defaults.
+		return s.defaultProject(filepath.Dir(name)), nil
+	}
 	f, err := s.projectOfDir(filepath.Dir(name))
 	if f.Path == "" && err == nil {
 		if p := s.labelProject(name); p != nil {
@@ -454,31 +535,115 @@ func (s *snapshot) Project(name string) (*project.File, error) {
 	return f, err
 }
 
-// labelProject returns the project of a file that has no project
-// file above it, but that lies in a directory of a package of a
-// project the session knows: a package root or a label directory
-// (see [project.File.PackageOf]). It prefers the project of a file
-// that loaded it, then the known projects in order of their names. It
-// returns nil if no project applies.
-//
-// The known projects are those found by walking up from some file or
-// workspace folder, in this snapshot or an earlier one (read again
-// through this snapshot).
+// defaultProject returns the default project of a directory, the same
+// one throughout the snapshot.
+func (s *snapshot) defaultProject(dir string) *project.File {
+	s.memo.mu.Lock()
+	defer s.memo.mu.Unlock()
+	f := s.memo.defaults[dir]
+	if f == nil {
+		f = project.Default(dir)
+		s.memo.defaults[dir] = f
+	}
+	return f
+}
+
+// markerDir returns the directory of the host marker nearest to dir
+// (see [host.Config.FindMarker]), walking up no further than the
+// workspace folder that contains dir, or "".
+func (s *snapshot) markerDir(dir string) string {
+	if !s.hostConfig.Enabled() {
+		return ""
+	}
+	s.memo.mu.Lock()
+	d, ok := s.memo.markers[dir]
+	s.memo.mu.Unlock()
+	if ok {
+		return d
+	}
+	stop := ""
+	for _, f := range s.folders {
+		if within(dir, f) && len(f) > len(stop) {
+			stop = f
+		}
+	}
+	d = s.hostConfig.FindMarker(dir, stop, func(name string) bool { return statFile(name).exists })
+	s.memo.mu.Lock()
+	s.memo.markers[dir] = d
+	s.memo.mu.Unlock()
+	return d
+}
+
+// hostOf returns the host's answer for the marker nearest to the
+// named file, or nil if there is no marker. Its proj is nil if the
+// host has not answered.
+func (s *snapshot) hostOf(name string) *hostAnswer {
+	// The interface file of a schema-backed module belongs to its
+	// answer.
+	for _, h := range s.hosts {
+		if h.proj != nil {
+			if _, ok := h.proj.SchemaModule(name); ok {
+				return h
+			}
+		}
+	}
+	d := s.markerDir(filepath.Dir(name))
+	if d == "" {
+		return nil
+	}
+	if h := s.hosts[d]; h != nil {
+		return h
+	}
+	return &hostAnswer{dir: d}
+}
+
+// hostPending reports whether the named file has a marker whose host
+// has not answered yet.
+func (s *snapshot) hostPending(name string) bool {
+	d := s.markerDir(filepath.Dir(name))
+	return d != "" && s.hosts[d] == nil
+}
+
+// answers returns the host answers of the snapshot, by marker
+// directory, in order.
+func (s *snapshot) answers() []*hostAnswer {
+	var out []*hostAnswer
+	for _, d := range slices.Sorted(maps.Keys(s.hosts)) {
+		if h := s.hosts[d]; h.proj != nil {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// labelProject returns the project of a file that has no marker or
+// project file above it, but that lies in a directory of a package of
+// a project the session knows: a package root, a label directory, or
+// the directory of a predeclared environment (see
+// [project.File.PackageOf]). This is how files outside every package
+// root (dependency directories, host interface directories) belong to
+// the package that loaded them. It prefers the project of a file that
+// loaded it, then the host answers in order of their directories,
+// then the known project files in order of their names. It returns
+// nil if no project applies.
 func (s *snapshot) labelProject(name string) *project.File {
+	s.memo.mu.Lock()
+	hint, ok := s.memo.loadedBy[trimStarlarkExt(name)]
+	s.memo.mu.Unlock()
+	if ok {
+		return hint.proj
+	}
+	for _, h := range s.answers() {
+		if ownsFile(h.proj, name) {
+			return h.proj
+		}
+	}
 	try := func(path string) *project.File {
 		f, err := s.projectOfDir(filepath.Dir(path))
-		if err == nil && f.Path == path && f.PackageOf(name) != nil {
+		if err == nil && f.Path == path && ownsFile(f, name) {
 			return f
 		}
 		return nil
-	}
-	s.memo.mu.Lock()
-	hint := s.memo.loadedBy[trimStarlarkExt(name)]
-	s.memo.mu.Unlock()
-	if hint != "" {
-		if f := try(hint); f != nil {
-			return f
-		}
 	}
 	for _, folder := range s.folders {
 		s.projectOfDir(folder) // (notes the folder's project, if any)
@@ -487,9 +652,6 @@ func (s *snapshot) labelProject(name string) *project.File {
 	known := slices.Sorted(maps.Keys(s.session.known))
 	s.session.projMu.Unlock()
 	for _, path := range known {
-		if path == hint {
-			continue
-		}
 		if f := try(path); f != nil {
 			return f
 		}
@@ -497,21 +659,27 @@ func (s *snapshot) labelProject(name string) *project.File {
 	return nil
 }
 
-// noteLoadedBy records that the file from loads the file name (a
-// resolved label, perhaps without an extension), so that the project
-// of from applies to name if name has none of its own (see
-// [snapshot.labelProject]).
-func (s *snapshot) noteLoadedBy(from, name string) {
-	proj, _ := s.Project(from)
-	if proj.Path == "" {
-		return
+// ownsFile reports whether a file is in a package root or label
+// directory of the project, or in the directory of one of its
+// predeclared environments.
+func ownsFile(f *project.File, name string) bool {
+	if f.PackageOf(name) != nil {
+		return true
 	}
-	key := trimStarlarkExt(name)
-	s.memo.mu.Lock()
-	if _, ok := s.memo.loadedBy[key]; !ok {
-		s.memo.loadedBy[key] = proj.Path
+	return envPackage(f, name) != nil
+}
+
+// envPackage returns the first package of the project with a
+// predeclared environment in the directory of the named file, or nil.
+func envPackage(f *project.File, name string) *project.Package {
+	for _, p := range f.Packages {
+		for _, e := range p.Predeclared {
+			if within(name, filepath.Dir(e.Interface)) {
+				return p
+			}
+		}
 	}
-	s.memo.mu.Unlock()
+	return nil
 }
 
 // trimStarlarkExt returns name without a .star or .stari extension.
@@ -556,7 +724,7 @@ func (s *snapshot) projectOfDir(dir string) (*project.File, error) {
 			d = parent
 		}
 		if l.file == nil {
-			l.file = project.Default(dir)
+			l.file = s.defaultProject(dir)
 		}
 	})
 	return l.file, l.err
@@ -577,98 +745,24 @@ func (s *lspSession) parseProject(name string, data []byte) (*project.File, erro
 	return r.file, r.err
 }
 
-// Package returns the package of the named file (never nil).
+// Package returns the project and the package of the named file
+// (never nil).
 func (s *snapshot) Package(name string) (*project.File, *project.Package) {
-	proj, _ := s.Project(name)
-	if p := proj.PackageOf(name); p != nil {
-		return proj, p
-	}
-	def := project.Default(filepath.Dir(name))
-	return def, def.Packages[0]
+	cl := s.loaderFor(s.topCtx(name))
+	pkg, _ := cl.packageOf(name)
+	return cl.ctx.proj, pkg
 }
 
-// Loader returns the snapshot's loader.
-func (s *snapshot) Loader() *iface.Loader {
-	s.memo.mu.Lock()
-	defer s.memo.mu.Unlock()
-	if s.memo.loader == nil {
-		s.memo.loader = &iface.Loader{
-			Resolve: func(from, module string) (string, error) {
-				_, pkg := s.Package(from)
-				name, err := pkg.Resolve(from, module)
-				if err == nil {
-					s.noteLoadedBy(from, name)
-				}
-				return name, err
-			},
-			ReadFile: s.ReadFile,
-			Env:      s.env,
-			Options: func(name string) *syntax.FileOptions {
-				_, pkg := s.Package(name)
-				return pkg.Options()
-			},
-			Cache: s.session.cache,
-		}
-	}
-	return s.memo.loader
-}
-
-// env returns the predeclared environment of the named file.
-func (s *snapshot) env(name string) (*iface.Env, error) {
-	if strings.HasSuffix(name, iface.Ext) {
-		// Interface files load what they need.
-		return nil, nil
-	}
-	_, pkg := s.Package(name)
-	ifile := pkg.Interface(name)
-	if ifile == "" {
-		return nil, nil
-	}
-	m, err := s.Load(ifile)
-	if err != nil {
-		return nil, fmt.Errorf("cannot load predeclared environment %s: %v", ifile, err)
-	}
-	if m.File == nil {
-		return nil, fmt.Errorf("cannot load predeclared environment %s: %v", ifile, m.Err())
-	}
-	return iface.NewEnv(m), nil
+// Loader returns the loader of the named file: the loader of its
+// context (see context.go).
+func (s *snapshot) Loader(name string) *iface.Loader {
+	return s.loaderFor(s.topCtx(name)).l
 }
 
 // Load returns the module of the named file, loading it once per
-// snapshot.
+// snapshot, in its context (see context.go).
 func (s *snapshot) Load(name string) (*iface.Module, error) {
-	s.memo.mu.Lock()
-	l := s.memo.loads[name]
-	if l == nil {
-		l = new(loadOnce)
-		s.memo.loads[name] = l
-	}
-	s.memo.mu.Unlock()
-	l.once.Do(func() {
-		m, err := s.loadModule(name)
-		// memo.modules reads l.m under the lock.
-		s.memo.mu.Lock()
-		l.m, l.err = m, err
-		s.memo.mu.Unlock()
-		s.session.noteLoaded(m)
-		if o := s.overlays[name]; o != nil && m != nil && m.File != nil {
-			s.session.goodMu.Lock()
-			s.session.lastGood[name] = o.Content
-			s.session.goodMu.Unlock()
-		}
-	})
-	return l.m, l.err
-}
-
-// loadModule loads the named file.
-func (s *snapshot) loadModule(name string) (m *iface.Module, err error) {
-	defer func() {
-		// A bug in the checker must not bring down the server.
-		if r := recover(); r != nil {
-			m, err = nil, fmt.Errorf("internal error loading %s: %v", name, r)
-		}
-	}()
-	return s.Loader().Load(name)
+	return s.loaderFor(s.topCtx(name)).load(name)
 }
 
 // module returns the module of the named file for analysis: the
@@ -712,7 +806,7 @@ func (s *snapshot) LoadContent(name string, content []byte) (m *iface.Module, er
 			m, err = nil, fmt.Errorf("internal error loading %s: %v", name, r)
 		}
 	}()
-	base := s.Loader()
+	base := s.Loader(name)
 	l := &iface.Loader{
 		Resolve: base.Resolve,
 		ReadFile: func(n string) ([]byte, error) {

@@ -255,7 +255,7 @@ func (s *server) formatting(ctx context.Context, snap *snapshot, p *protocol.Doc
 	if err != nil {
 		return nil, err
 	}
-	opts := snap.Loader().Options(name)
+	opts := snap.Loader(name).Options(name)
 	if strings.HasSuffix(name, iface.Ext) {
 		opts = iface.FileOptions()
 	}

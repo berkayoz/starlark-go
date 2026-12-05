@@ -168,7 +168,11 @@ func runMarkers(t *testing.T, ar *archive, utf8 bool) {
 		}
 	}
 	writeFiles(t, root, disk)
-	c := newClient(t, root, clientOptions{utf8: utf8})
+	copts := clientOptions{utf8: utf8}
+	if _, ok := contents["starlark-host.json"]; ok {
+		copts.host = fileHost
+	}
+	c := newClient(t, root, copts)
 	r := &runner{t: t, c: c, root: root, contents: contents, utf8: utf8}
 
 	// Open the files that have markers.

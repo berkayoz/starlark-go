@@ -42,12 +42,16 @@ func (s *server) diagnose() {
 		if !isStarlark(name) {
 			continue
 		}
+		if snap.hostPending(name) {
+			// Wait for the host's answer.
+			continue
+		}
 		diags := s.fileDiagnostics(snap, name, caps.utf8)
 		s.publish(name, snap.overlay(name).Version, diags)
 	}
 	// Files with rebuild errors that are not open (an open file's
 	// diagnostics include them).
-	errs := s.rebuild.diagnostics()
+	errs := s.triggerErrors()
 	for name, diags := range errs {
 		if snap.overlay(name) == nil {
 			s.publish(name, 0, s.rebuildDiagnostics(snap, name, diags, caps.utf8))
@@ -95,7 +99,7 @@ func (s *server) publish(name string, version int32, diags []protocol.Diagnostic
 // clearDiagnostics clears the diagnostics of a closed file, unless it
 // has rebuild errors.
 func (s *server) clearDiagnostics(name string) {
-	if _, ok := s.rebuild.diagnostics()[name]; ok {
+	if _, ok := s.triggerErrors()[name]; ok {
 		return
 	}
 	s.publish(name, 0, nil)
@@ -158,8 +162,18 @@ func (s *server) fileDiagnostics(snap *snapshot, name string, utf8 bool) []proto
 		}
 		diags = append(diags, d)
 	}
-	diags = append(diags, s.rebuildDiagnostics(snap, name, s.rebuild.diagnostics()[name], utf8)...)
+	diags = append(diags, s.rebuildDiagnostics(snap, name, s.triggerErrors()[name], utf8)...)
 	return diags
+}
+
+// triggerErrors returns the errors of the rebuild commands and host
+// queries, by the file that triggered them.
+func (s *server) triggerErrors() map[string][]string {
+	errs := s.rebuild.diagnostics()
+	for name, msgs := range s.hosts.diagnostics() {
+		errs[name] = append(errs[name], msgs...)
+	}
+	return errs
 }
 
 func (s *server) rebuildDiagnostics(snap *snapshot, name string, msgs []string, utf8 bool) []protocol.Diagnostic {
@@ -167,7 +181,7 @@ func (s *server) rebuildDiagnostics(snap *snapshot, name string, msgs []string, 
 	for _, msg := range msgs {
 		diags = append(diags, protocol.Diagnostic{
 			Severity: protocol.DiagnosticSeverityError,
-			Source:   "starlark rebuild",
+			Source:   "starlark host",
 			Message:  msg,
 		})
 	}

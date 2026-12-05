@@ -342,3 +342,81 @@ func TestWatchOutside(t *testing.T) {
 		}
 	}
 }
+
+func TestSchemaLabels(t *testing.T) {
+	var pkgs []*Package
+	if err := json.Unmarshal([]byte(`[{"root": "app", "labels": {"@lib": "lib", "@values": {"schema": "app/values"}}, "repoDefault": "lib.star"}]`), &pkgs); err != nil {
+		t.Fatal(err)
+	}
+	f, err := New("/w", pkgs, []string{"tool.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := f.Packages[0]
+	file := p.SchemaFile("@values")
+	if filepath.Dir(file) != f.SchemaDir() || !strings.HasSuffix(file, ".stari") {
+		t.Errorf("SchemaFile = %s", file)
+	}
+	if m, ok := f.SchemaModule(file); !ok || m != "app/values" {
+		t.Errorf("SchemaModule(%s) = %q, %v", file, m, ok)
+	}
+	if got, err := p.Resolve("/w/app/x.star", "@values"); err != nil || got != file {
+		t.Errorf("Resolve(@values) = %s, %v", got, err)
+	}
+	if _, err := p.Resolve("/w/app/x.star", "@values//x.star"); err == nil || !strings.Contains(err.Error(), "schema-backed") {
+		t.Errorf("Resolve(@values//x.star): err = %v", err)
+	}
+	if got := p.Label("/w/app/x.star", file); got != "@values" {
+		t.Errorf("Label = %s", got)
+	}
+	if got := strings.Join(p.Repos(), ","); got != "//,@lib" {
+		t.Errorf("Repos = %s", got)
+	}
+	// JSON round trip.
+	data, err := json.Marshal(pkgs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Package
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.Schemas["@values"] != "app/values" || back.Labels["@lib"] != "/w/lib" {
+		t.Errorf("round trip: %s", data)
+	}
+	for _, bad := range []string{
+		`[{"root": ".", "labels": {"//": {"schema": "m"}}}]`,
+		`[{"root": ".", "labels": {"@v": {"schema": ""}}}]`,
+		`[{"root": ".", "labels": {"@v": 1}}]`,
+	} {
+		var pkgs []*Package
+		err := json.Unmarshal([]byte(bad), &pkgs)
+		if err == nil {
+			_, err = New("/w", pkgs, nil)
+		}
+		if err == nil {
+			t.Errorf("%s: no error", bad)
+		}
+	}
+}
+
+func TestOutside(t *testing.T) {
+	var pkgs []*Package
+	json.Unmarshal([]byte(`[{"root": "app", "labels": {"@host": "/host/v1"}, "predeclared": [{"files": "**", "interface": "/env/env.stari"}]}]`), &pkgs)
+	f, err := New("/w", pkgs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := f.Packages[0]
+	if f.RootPackage("/host/v1/a.stari") != nil || f.LabelPackage("/host/v1/a.stari") != p {
+		t.Errorf("RootPackage/LabelPackage of a label directory")
+	}
+	// In a label directory, "//" is the directory.
+	if q := p.Outside("/host/v1/sub/a.stari"); q.Labels["//"] != "/host/v1" || q.Predeclared != nil || q.Labels["@host"] != "/host/v1" {
+		t.Errorf("Outside(label directory) = %+v", q)
+	}
+	// Elsewhere, "//" is the file's directory.
+	if q := p.Outside("/env/env.stari"); q.Labels["//"] != "/env" {
+		t.Errorf("Outside(env) = %+v", q)
+	}
+}

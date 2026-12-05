@@ -573,7 +573,7 @@ func (c *completer) completeAutoImports(b *analysis, word string, start int) {
 		if mod.path == c.a.name {
 			continue
 		}
-		m, err := snap.Load(mod.path)
+		m, err := snap.LoadFrom(c.a.name, mod.path)
 		if err != nil || m.File == nil {
 			continue
 		}
@@ -717,6 +717,11 @@ func (s *server) reachableModules(snap *snapshot, from string, pkg *project.Pack
 	sort.Strings(files)
 	var out []reachable
 	byLabel := make(map[string]bool)
+	// Schema-backed modules.
+	for _, label := range pkg.SchemaLabels() {
+		byLabel[label] = true
+		out = append(out, reachable{pkg.SchemaFile(label), label})
+	}
 	for _, name := range files {
 		// x.star and x.stari are one module, listed once, as x.stari,
 		// the file that the editor loads for it.
@@ -749,6 +754,11 @@ func (s *server) reachableModules(snap *snapshot, from string, pkg *project.Pack
 //     extension: x. Interface files are editor-only, so a .stari label
 //     is never written.
 func writtenLabel(snap *snapshot, pkg *project.Package, from, name string) string {
+	for _, label := range pkg.SchemaLabels() {
+		if pkg.SchemaFile(label) == name {
+			return label
+		}
+	}
 	if repo := repoLabel(snap, pkg, from, name); repo != "" {
 		return repo
 	}
@@ -852,6 +862,7 @@ func (c *completer) completeLabel(typed string) {
 	case strings.HasPrefix(typed, "@"):
 		repo, _, ok := strings.Cut(typed, "//")
 		if !ok {
+			c.completeSchemaLabels(pkg, start)
 			for _, r := range pkg.Repos() {
 				if r != "//" {
 					c.add(r+"//", protocol.CompletionItemKindModule, pkg.Labels[r], "", start, r+"//", "0")
@@ -876,6 +887,7 @@ func (c *completer) completeLabel(typed string) {
 			}
 			c.add(label, protocol.CompletionItemKindModule, pkg.Labels[r], "", start, label, "0")
 		}
+		c.completeSchemaLabels(pkg, start)
 		base, prefix = filepath.Dir(c.a.name), ""
 	}
 	if base == "" {
@@ -926,6 +938,18 @@ func (c *completer) completeLabel(typed string) {
 	}
 }
 
+// completeSchemaLabels offers the labels of schema-backed modules,
+// with the files of their schemas as details.
+func (c *completer) completeSchemaLabels(pkg *project.Package, start int) {
+	for _, label := range pkg.SchemaLabels() {
+		detail := "schema-backed module"
+		if loc, ok := c.a.snap.schemaFileLocation(pkg.SchemaFile(label)); ok {
+			detail = filepath.Base(loc.File)
+		}
+		c.add(label, protocol.CompletionItemKindModule, detail, "", start, label, "0")
+	}
+}
+
 // completeLoadSymbols offers the names exported by a loaded module.
 func (c *completer) completeLoadSymbols(label, args string) {
 	snap := c.a.snap
@@ -937,7 +961,7 @@ func (c *completer) completeLoadSymbols(label, args string) {
 	var m *iface.Module
 	for _, cand := range iface.Candidates(target) {
 		if snap.exists(cand) {
-			m, _ = snap.Load(cand)
+			m, _ = snap.LoadFrom(c.a.name, cand)
 			break
 		}
 	}
