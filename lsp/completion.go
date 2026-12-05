@@ -113,7 +113,7 @@ func (c *completer) complete(ctx context.Context) {
 	if start > 0 && a.content[start-1] == '.' {
 		return // x.‸ that we could not analyze
 	}
-	if len(c.items) == 0 && start > 0 && isDigitByte(a.content[start]) {
+	if len(c.items) == 0 && start > 0 && start < len(a.content) && isDigitByte(a.content[start]) {
 		return
 	}
 

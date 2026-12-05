@@ -478,3 +478,45 @@ func TestCheck(t *testing.T) {
 		t.Errorf("checking an excluded file: %v, %v", errs, err)
 	}
 }
+
+// TestCompletionEverywhere requests completion at every position of a
+// few files, including the end of files without a final newline, and
+// checks that none fails.
+func TestCompletionEverywhere(t *testing.T) {
+	dir := tempDir(t)
+	c := newClient(t, dir, clientOptions{})
+	contents := []string{
+		"",
+		"x",
+		"x = ",
+		"x = 1\ny = x.",
+		"x = 1\ny = 1.",
+		"def f(a, *, b = 2):\n    return a\n\nf(1, ",
+		"load(\"",
+		"s = \"abc",
+		"d = {\"a\": 1}\nd[\"",
+		"z: list[",
+		"# comment",
+		"x = (\n",
+	}
+	for i, content := range contents {
+		name := filepath.Join(dir, fmt.Sprintf("f%d.star", i))
+		c.open(name, content)
+		line, char := 0, 0
+		for off := 0; off <= len(content); off++ {
+			var items any
+			err := c.tryCall(protocol.MethodTextDocumentCompletion, map[string]any{
+				"textDocument": map[string]any{"uri": pathToURI(name)},
+				"position":     map[string]any{"line": line, "character": char},
+			}, &items)
+			if err != nil {
+				t.Errorf("%q at %d:%d: %v", content, line, char, err)
+			}
+			if off < len(content) && content[off] == '\n' {
+				line, char = line+1, 0
+			} else {
+				char++
+			}
+		}
+	}
+}
