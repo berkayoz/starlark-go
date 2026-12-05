@@ -229,3 +229,44 @@ def want_a(s: struct[{"a": int}]) -> int:
 		}
 	}
 }
+
+// typedStructFunc is the struct built-in with the static type
+// types.StructFunction, which is also the type constructor struct.
+type typedStructFunc struct{ *starlark.Builtin }
+
+func (typedStructFunc) TypeConstructor() types.Constructor { return types.StructConstructor }
+
+// A call of the struct function declared with types.StructFunction
+// has the struct type of its keyword arguments.
+func TestStructFunctionType(t *testing.T) {
+	env := starlark.StringDict{
+		"struct": typedStructFunc{starlark.NewTypedBuiltin("struct", starlarkstruct.Make, types.StructFunction)},
+	}
+	opts := &syntax.FileOptions{TypeSyntax: true, StaticTypeCheck: true, DynamicTypeCheck: true}
+	exec := func(src string) error {
+		thread := &starlark.Thread{Name: t.Name()}
+		_, err := starlark.ExecFileOptions(opts, thread, "test.star", src, env)
+		return err
+	}
+	if err := exec(`
+s = struct(name = "x", port = 80, tags = [])
+n: int = s.port
+t: struct[{"name": str}] = s
+def f(**kw: int) -> struct:
+    return struct(a = 1, **kw)
+u = f(b = 2)
+v: int = u.a
+`); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ src, want string }{
+		{`s = struct(name = "x")` + "\nn: int = s.name", "cannot assign type 'str' to 'n' of type 'int'"},
+		{`s = struct(name = "x")` + "\ns.nme\nx: int = 1", "does not have field 'nme'"},
+		{`s = struct(1)` + "\nx: int = 1", "does not accept positional arguments"},
+	} {
+		err := exec(test.src)
+		if err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: got %v, want %q", test.src, err, test.want)
+		}
+	}
+}

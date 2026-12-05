@@ -291,6 +291,11 @@ def plant(name: str, *, kind: Literal["tomato", "basil", "mint", "carrot"], spac
 
 def log(*args: Any) -> None:
     """Log logs its arguments."""
+
+struct = struct
+"""The struct function."""
+
+def endpoint(e: struct[{"host": str}, ...]) -> struct[{"url": str}]: ...
 -- env/test.stari --
 """The predeclared names of test files."""
 
@@ -433,6 +438,19 @@ load("@‸
 #@ anydiags: yes #@ complete: @dep, @dep//, @host// #@ complete!: @host, @env
 -- app/c20.star --
 ‸load("@host", "Garden")  #@ diag: not found
+-- app/c21.star --
+cfg = ‸struct(host = "web", port = 80)  #@ hover: def struct(**kwargs) -> struct #@ hover: The struct function. #@ def: env/app.stari:33:1
+p = cfg.‸port  #@ hover: (field) port: int
+u = endpoint(cfg).‸url  #@ hover: (field) url: str
+v = ‸cfg  #@ hover: cfg: struct[{"host": str, "port": int}]
+def f(c: ‸struct[{"port": int}]) -> int:  #@ hover: type struct
+    return c.port
+-- app/c22.star --
+cfg = struct(name = "web", port = 80)
+cfg.‸
+#@ anydiags: yes #@ complete: name, port
+x = stru‸
+#@ complete: struct #@ detail(struct): def struct(**kwargs) -> struct
 -- app/c12.star --
 load("@host//api.stari", "Garden")
 g = Garden()

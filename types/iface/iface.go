@@ -158,7 +158,18 @@ func (e *Env) PredeclaredType(name string) types.Type {
 	return nil
 }
 
-func (e *Env) UniversalType(name string) types.Type { return starlark.UniversalType(name) }
+// UniversalType returns the type of a universal name. In interface
+// files, struct is also universal, with the type
+// [types.StructFunction] (see [types.InterfaceUniverse]).
+func (e *Env) UniversalType(name string) types.Type {
+	if t := starlark.UniversalType(name); t != nil {
+		return t
+	}
+	if name == "struct" {
+		return types.StructFunction
+	}
+	return nil
+}
 
 func (e *Env) TypeConstructor(scope resolve.Scope, name string) types.Constructor {
 	switch scope {

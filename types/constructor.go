@@ -514,6 +514,27 @@ var (
 	// not in the Universe; applications that provide struct values
 	// (such as package starlarkstruct) should predeclare it.
 	StructConstructor = Constructor(structConstructor{})
+
+	// StructFunction is the type of the struct built-in function,
+	// such as starlarkstruct.Make, which takes only keyword arguments
+	// and returns a struct with those fields:
+	//
+	//	def struct(**kwargs: Any) -> struct
+	//
+	// A call of a value of this type has the total struct type of
+	// its keyword arguments: struct(name = "x", port = 80) has type
+	// struct[{"name": str, "port": int}]. (With **kwargs, the result
+	// is the partial struct type of the other arguments.)
+	//
+	// An application that predeclares the struct function, and makes
+	// it the type constructor struct too, declares it by
+	// starlark.NewTypedBuiltin("struct", starlarkstruct.Make,
+	// types.StructFunction), with a TypeConstructor method that returns
+	// [StructConstructor]. An interface file declares the same value
+	// by the alias struct = struct (see [InterfaceUniverse]).
+	StructFunction CallableType = Document(
+		NewCallable(nil, nil, 0, 0, nil, nil, Any, AnyStruct),
+		CallableDoc{Name: "struct", Doc: "struct returns a new struct whose fields are the keyword arguments."})
 )
 
 // Universe maps the name of each universal type constructor to its value.

@@ -181,6 +181,10 @@ var (
 			stubgen.ValueEntry("pair", types.Tuple(types.Int, types.Union(phaseT, types.None))),
 			stubgen.ValueEntry("Item", itemT.Class()), // declared by the entry of Item
 			stubgen.ValueEntry("ProbeType", probeT.Class()),
+			{Name: "struct", Kind: stubgen.ValueKind, Type: types.StructFunction, Doc: "The struct function."},
+			stubgen.ValueEntry("config", types.Struct(map[string]types.Type{"name": types.Str, "port": intOrNone, "meta": types.PartialStruct(map[string]types.Type{"owner": types.Str})})),
+			stubgen.ValueEntry("anything", types.AnyStruct),
+			stubgen.ValueEntry("make_config", types.SimpleCallable([]types.Type{types.Str}, false, types.EmptyStruct)),
 		},
 		Resolve: resolver("//api.stari"),
 	}
@@ -323,7 +327,7 @@ func TestWriteErrors(t *testing.T) {
 			"f: cannot express the callable type (a: Any) -> int in an annotation"},
 		{stubgen.ValueEntry("f", types.NewCallable([]string{"a", "b"}, nil, 0, 2, []bool{false, true}, nil, nil, types.Int)),
 			"f: cannot express a mandatory positional parameter (b) that follows an optional one"},
-		{stubgen.TypeEntry("S", types.Struct(map[string]types.Type{"a": types.Int})), "S: cannot express the type struct"},
+		{stubgen.ValueEntry("c", types.List(probeT.Class())), "c: cannot express the type type[Probe] in an annotation"},
 		{stubgen.TypeEntry("Other", httpGetT), "Other: record HTTPGetAction is declared with a different name"},
 	} {
 		_, err := stubgen.Write(&stubgen.Module{Entries: []stubgen.Entry{test.entry}})

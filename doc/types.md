@@ -90,7 +90,7 @@ See `syntax/grammar.txt` for the grammar.
 | `tuple[A, B]`, `tuple[()]`, `tuple[T, ...]` | Fixed-length and homogeneous tuples: covariant. |
 | `Collection[T]`, `Sequence[T]`, `Mapping[K, V]` | Read-only views: covariant (`Mapping` is invariant in `K`). A `Mapping` has the read-only methods of a dict (see below). |
 | `Callable`, `Callable[[A, B], R]`, `Callable[..., R]` | Callables. |
-| `struct[{"f": T}]`, `struct[{"f": T}, ...]`, `struct` | Total and partial struct types (structural). `struct` is not predeclared; applications provide it (see `types.StructConstructor`). |
+| `struct[{"f": T}]`, `struct[{"f": T}, ...]`, `struct` | Total and partial struct types (structural). `struct` is not predeclared; applications provide it (see `types.StructConstructor` and `types.StructFunction`). Interface files may always use it. |
 | `Type` | The type of a reified type, such as a type alias. |
 | `Literal["a", "b"]` | Literal string types: `Literal["a"]` admits only the string `"a"`, and is a subtype of `str`. |
 | records, such as `Probe` | Nominal object types with named fields, defined by applications (`types.Record`) or interface files. |
@@ -341,9 +341,28 @@ An interface file may contain only:
   `Probe = _Probe`;
 - the functional form of a dict shape, `NAME = TypedDict("NAME", {...})`.
 
-`Literal`, `TypedDict`, `Required`, and `NotRequired` are available
-without loading them (`types.InterfaceUniverse`), as are `set` and the
-other universal names. The parser reports any other statement as an
+`Literal`, `TypedDict`, `Required`, `NotRequired`, and `struct` are
+available without loading them (`types.InterfaceUniverse`), as are
+`set` and the other universal names. So an interface file may write
+struct types: `struct[{"a": int}]`, `struct[{"a": int}, ...]`, and
+`struct`.
+
+An environment declares the predeclared name `struct`, the struct
+function that is also the type constructor `struct`, by the alias
+`struct = struct`. (As in Python, where the right operand of `x = x`
+at top level is the built-in, an alias of a universal name to itself
+re-exports it.) A `.star` file whose environment declares it may call
+`struct(name = "x", port = 80)`, whose type is
+`struct[{"name": str, "port": int}]`, and use `struct[{...}]` in
+annotations, exactly as when a Go application predeclares the struct
+function with the type `types.StructFunction` (see below).
+
+```python
+struct = struct
+"""The struct function."""
+
+def endpoint(e: struct[{"host": str}, ...]) -> struct[{"url": str}]: ...
+``` The parser reports any other statement as an
 error ("interface files may contain only declarations, not an if
 statement").
 
@@ -748,7 +767,12 @@ implementation (see `starlark/builtin_signatures.go`).
   so it is cheap even for large structs. (An application that
   predeclares the `struct` function may make it also the type
   constructor `struct` by implementing `TypeConstructorValue` with
-  `types.StructConstructor`.) `struct + struct` has the fields of both
+  `types.StructConstructor`. If it also declares the function's type
+  as `types.StructFunction`, with
+  `starlark.NewTypedBuiltin("struct", starlarkstruct.Make, types.StructFunction)`,
+  a call `struct(a = 1)` has the static type `struct[{"a": int}]`, the
+  total struct type of its keyword arguments (with `**kwargs`, a
+  partial one); otherwise its type is `Any`.) `struct + struct` has the fields of both
   operands, those of the right operand taking precedence.
 - `types.Record` and `types.DictShape` are built by applications
   with `types.NewRecord(name)` and `types.NewDictShape(name)`,
@@ -809,7 +833,10 @@ implementation (see `starlark/builtin_signatures.go`).
   values, with a `stubgen.Resolver` for the types of other modules),
   and compares Go types with those loaded from interface files
   (`stubgen.Compare`, `stubgen.CompareModule`), like mypy's stubtest.
-  A type that an interface file cannot express is an error.
+  A type that an interface file cannot express is an error. Struct
+  types are written as `struct[{...}]`, and a value entry of type
+  `types.StructFunction` (whatever Go value the application
+  predeclares for it) as the alias `name = struct`.
 - Package `go.starlark.net/syntax/format` formats Starlark files as
   buildifier formats .bzl files (`format.Source(filename, src, opts)`),
   keeping the string literals of type expressions, which buildtools

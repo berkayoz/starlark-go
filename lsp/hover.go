@@ -244,8 +244,10 @@ func (a *analysis) describeName(md *markdown, id *syntax.Ident, path []syntax.No
 	if b == nil || b.Scope == resolve.Undefined {
 		return
 	}
-	// A type name?
-	if ctor := a.constructorOf(id); ctor != nil && (typeExprOf(path) != nil || isTypeDecl(a, id)) {
+	// A type name? (A name that is also a function, such as the
+	// struct function, which is the type constructor struct too, is
+	// described as a type only within a type expression.)
+	if ctor := a.constructorOf(id); ctor != nil && (typeExprOf(path) != nil || isTypeDecl(a, id) && !isFunctionValue(a.typeOf(id))) {
 		describeConstructor(a.pr(), md, id.Name, ctor)
 		return
 	}
@@ -351,6 +353,16 @@ func (a *analysis) isFileLevel(b *resolve.Binding) bool {
 
 // isTypeDecl reports whether id is the name of a type alias or class
 // declaration, or a loaded type.
+// isFunctionValue reports whether t is the type of a function, other
+// than the class of a record or dict shape.
+func isFunctionValue(t types.Type) bool {
+	if _, ok := t.(*types.ClassType); ok {
+		return false
+	}
+	_, ok := t.(types.CallableType)
+	return ok && t != types.Any
+}
+
 func isTypeDecl(a *analysis, id *syntax.Ident) bool {
 	b := canonical(bindingOf(id))
 	if b == nil || b.First == nil || a.file() == nil {

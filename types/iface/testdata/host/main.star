@@ -12,3 +12,9 @@ emit(ctx.widget, kind = "widget")
 emit(probe)
 ItemType = Widget.type("spec.items[]")
 named: Widget = Widget.named("w")
+s = struct(name = "web", port = 80)
+port: int = s.port
+desc: struct[{"text": str}] = describe(s)
+def g(x: struct[{"port": int}]) -> int:
+    return x.port
+g(s)

@@ -43,6 +43,10 @@ const (
 	// statement for a callable type, and a declaration 'name: T'
 	// otherwise. A value whose type is the class of a record or dict
 	// shape ([types.ClassType]) is declared by the entry of the type.
+	// A value of type [types.StructFunction], the struct function,
+	// which is also the type constructor struct (whatever Go value
+	// the application predeclares for it), is declared by the alias
+	// 'name = struct'.
 	ValueKind
 )
 
@@ -260,6 +264,15 @@ func (w *writer) entry(e Entry) {
 		w.printf("%s = %s\n", e.Name, w.typeName(e.Name, inst))
 		return
 	case types.CallableType:
+		if t == types.StructFunction {
+			// The struct function, which is also the type
+			// constructor struct (see types.InterfaceUniverse).
+			w.printf("%s = struct\n", e.Name)
+			if e.Doc != "" {
+				w.printf("%s\n", docstring("", types.CleanDocstring(e.Doc)))
+			}
+			return
+		}
 		if e.Doc == "" {
 			doc = docOfCallable(t)
 		}
@@ -655,6 +668,19 @@ func (w *writer) typeExpr(path string, t types.Type, top bool) string {
 			elems = append(elems, w.typeExpr(path, e, false))
 		}
 		return "tuple[" + strings.Join(elems, ", ") + "]"
+	case *types.StructType:
+		if t == types.AnyStruct {
+			return "struct"
+		}
+		var fields []string
+		for _, name := range t.FieldNames() {
+			fields = append(fields, syntax.Quote(name, false)+": "+w.typeExpr(path+"."+name, t.Field(name, nil), false))
+		}
+		s := "struct[{" + strings.Join(fields, ", ") + "}"
+		if t.IsPartial() {
+			s += ", ..."
+		}
+		return s + "]"
 	case *types.ClassType:
 		w.errorf(path, "cannot express the type %s in an annotation", t)
 		return "Any"

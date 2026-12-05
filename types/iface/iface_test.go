@@ -222,6 +222,8 @@ func TestHostCheck(t *testing.T) {
 		`testdata/host/bad.star:11:7: 'Widget' of type 'type[Widget]' does not have field 'typ' (did you mean 'type'?)`,
 		`testdata/host/bad.star:12:13: in call to 'Widget.type()', parameter 'path' got value of type 'Literal["status"]', want 'Literal["spec", "spec.items[]"]'`,
 		`testdata/host/bad.star:13:14: 'Widget.named()' got unexpected keyword argument: cls`,
+		`testdata/host/bad.star:15:10: in call to 'describe()', parameter 's' got value of type 'struct[{"name": int}]', want 'struct[{"name": str}, ...]'`,
+		`testdata/host/bad.star:16:1: cannot assign type 'struct[{"text": str}]' to 't' of type 'struct[{"text": int}]'`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("errors:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

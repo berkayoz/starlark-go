@@ -21,10 +21,16 @@ import (
 // InterfaceUniverse maps the name of each universal type constructor
 // of an interface file to its value: those of [Universe], plus
 // TypedDict, Required, and NotRequired, which have meaning only in
-// class statements and the functional form of TypedDict.
+// class statements and the functional form of TypedDict, and struct
+// ([StructConstructor]), so that interface files may write struct
+// types. In an interface file, the universal name struct also has the
+// type [StructFunction] as a value, so that the alias struct = struct
+// declares the struct function of an environment, which is also the
+// type constructor struct.
 // Clients must not modify it.
 var InterfaceUniverse = func() map[string]Constructor {
 	m := maps.Clone(Universe)
+	m["struct"] = StructConstructor
 	m["TypedDict"] = typedDictMarker
 	m["Required"] = requiredMarker
 	m["NotRequired"] = notRequiredMarker
@@ -876,7 +882,14 @@ func (tg *tagger) aliasAssign(assign *syntax.AssignStmt) {
 	lhs := assign.LHS.(*syntax.Ident)
 	rhs := assign.RHS.(*syntax.Ident)
 	b := canonical(binding(rhs))
-	if d := tg.decls[b]; d != nil {
+	if b == canonical(binding(lhs)) && InterfaceUniverse[rhs.Name] != nil {
+		// x = x, for a universal name x, re-exports the universal
+		// name, as in Python, where the right operand of x = x at
+		// top level is the built-in until x is assigned. This is how
+		// an environment declares the struct function:
+		// struct = struct.
+		b = &resolve.Binding{Scope: resolve.Universal}
+	} else if d := tg.decls[b]; d != nil {
 		if d.state == declInProgress {
 			tg.errorf(rhs.NamePos, "'%s' refers to itself", rhs.Name)
 			return

@@ -437,7 +437,19 @@ func canon(t types.Type) string {
 		return "tuple[" + strings.Join(canons(t.ElemTypes()), ", ") + "]"
 	case *types.ClassType:
 		return "type[" + canon(t.InstanceType()) + "]"
+	case *types.StructType:
+		var fields []string
+		for _, name := range t.FieldNames() {
+			fields = append(fields, syntax.Quote(name, false)+": "+canon(t.Field(name, nil)))
+		}
+		if t.IsPartial() {
+			fields = append(fields, "...")
+		}
+		return "struct{" + strings.Join(fields, ", ") + "}"
 	case *types.DocumentedCallable:
+		if t == types.StructFunction {
+			return "struct function"
+		}
 		return canon(t.Callable())
 	case types.CallableType:
 		if t == types.AnyCallable {

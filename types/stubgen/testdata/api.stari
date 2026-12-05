@@ -159,3 +159,12 @@ callback: Callable[[str], bool] | None
 pair: tuple[int, Phase | None]
 
 ProbeType = Probe
+
+struct = struct
+"""The struct function."""
+
+config: struct[{"meta": struct[{"owner": str}, ...], "name": str, "port": int | None}]
+
+anything: struct
+
+def make_config(_1: str, /) -> struct[{}]: ...

@@ -895,9 +895,27 @@ func (c *checker) inferCall(call *syntax.CallExpr) Type {
 			!c.checkAssignable(callable.KwargsType(), kwargsValue, call, ca.kwargs, "values of argument after **") {
 			return Any
 		}
+		if fe == StructFunction {
+			results = append(results, structCallType(&ca, argTypes))
+			continue
+		}
 		results = append(results, callable.ResultType())
 	}
 	return Union(results...)
+}
+
+// structCallType returns the type of a call of the struct function
+// (see [StructFunction]): the struct type of its keyword arguments,
+// partial if the call has **kwargs.
+func structCallType(ca *callArgs, argTypes []Type) Type {
+	fields := make(map[string]Type)
+	for i, arg := range ca.args[ca.numPositional:] {
+		fields[argName(arg)] = Lvalue(argTypes[ca.numPositional+i])
+	}
+	if ca.kwargs != nil {
+		return PartialStruct(fields)
+	}
+	return Struct(fields)
 }
 
 func indexOf(names []string, name string) int {
