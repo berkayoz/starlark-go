@@ -193,31 +193,24 @@ func (m *markdown) sep() {
 	}
 }
 
-// link returns a Markdown link to a declaration position: for a
-// declaration of a schema-backed module, to its schema.
-func (a *analysis) link(text string, p syntax.Position) string {
+// link returns a Markdown link to a declaration position.
+func link(text string, p syntax.Position) string {
 	if !p.IsValid() {
 		return "`" + text + "`"
-	}
-	if loc, ok := a.snap.session.schemaLocation(p.Filename(), int(p.Line)); ok {
-		if loc.File == "" {
-			return "`" + text + "`"
-		}
-		return fmt.Sprintf("[`%s`](%s#L%d)", text, pathToURI(loc.File), max(loc.Line, 1))
 	}
 	return fmt.Sprintf("[`%s`](%s#L%d)", text, pathToURI(p.Filename()), p.Line)
 }
 
 // typeLinks returns the "Type: [T](...)" line for the named types
 // within t, or "".
-func (a *analysis) typeLinks(t types.Type) string {
+func typeLinks(t types.Type) string {
 	var links []string
 	for _, nt := range namedTypes(t) {
 		name := typeName(nt)
 		if name == "" {
 			name = nt.String()
 		}
-		links = append(links, a.link(name, posOf(nt)))
+		links = append(links, link(name, posOf(nt)))
 	}
 	if len(links) == 0 {
 		return ""

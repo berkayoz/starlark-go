@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "packages": [
+    {
+      "root": ".",
+      "predeclared": [{"files": "**/*.star", "interface": "env.stari"}]
+    }
+  ],
+  "rebuild": {
+    "command": ["go", "run", "gen.go"],
+    "watch": ["plants.txt"]
+  }
+}

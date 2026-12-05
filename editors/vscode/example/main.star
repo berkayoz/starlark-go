@@ -10,5 +10,3 @@ beds = [
 width = total_spacing(beds)
 labels = names(beds)
 first = beds[0].get("name")
-north = bed("north")
-rows = north.rows

@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"go.starlark.net/lsp/host"
 	"go.starlark.net/lsp/internal/jsonrpc2"
 	"go.starlark.net/lsp/protocol"
 )
@@ -94,41 +93,6 @@ type clientOptions struct {
 	watch      bool
 	noMarkdown bool
 	serverOpts *Options
-	host       *host.Config // the host of the default server options
-}
-
-// waitHosts waits until the hosts have answered the queries asked
-// so far, and the server has loaded their projects.
-func (c *client) waitHosts() {
-	c.t.Helper()
-	h := c.server.hosts
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		h.mu.Lock()
-		n := len(h.states)
-		h.mu.Unlock()
-		if n > 0 && h.idle() {
-			return
-		}
-		if time.Now().After(deadline) {
-			c.t.Fatalf("timed out waiting for host answers")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
-// fileHost is a host whose answer for a directory is the file
-// starlark-host.json in it, which is also its marker: a stand-in for
-// a host's query command in tests.
-var fileHost = &host.Config{
-	Markers: []string{"starlark-host.json"},
-	Func: func(ctx context.Context, dir string) (*host.Answer, error) {
-		data, err := os.ReadFile(filepath.Join(dir, "starlark-host.json"))
-		if err != nil {
-			return nil, err
-		}
-		return host.Parse(data, dir)
-	},
 }
 
 // newClient starts a server and connects a client to it, and
@@ -138,7 +102,7 @@ func newClient(t testing.TB, root string, opts clientOptions) *client {
 	s2cR, s2cW := io.Pipe()
 	sopts := opts.serverOpts
 	if sopts == nil {
-		sopts = &Options{DiagnosticDelay: 5 * time.Millisecond, QueryDelay: 20 * time.Millisecond, Host: opts.host}
+		sopts = &Options{DiagnosticDelay: 5 * time.Millisecond, RebuildDelay: 20 * time.Millisecond}
 		if os.Getenv("STARLARK_LSP_TEST_LOG") != "" {
 			sopts.Log = os.Stderr
 		}

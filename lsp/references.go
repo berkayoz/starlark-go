@@ -160,7 +160,7 @@ func (s *server) searchFiles(snap *snapshot, name string) []string {
 		}
 	}
 	add(name)
-	if proj := snap.Project(name); proj != nil {
+	if proj, err := snap.Project(name); err == nil {
 		if fs, err := proj.ListFiles(snap.lister); err == nil {
 			for _, f := range fs {
 				add(f)
@@ -484,7 +484,7 @@ func (s *server) renameError(snap *snapshot, a *analysis, t *target, sym *symbol
 	case symField:
 		// Fields can be renamed only if declared in an interface
 		// file of the project's own packages.
-		proj := snap.Project(a.name)
+		proj, _ := snap.Project(a.name)
 		inside := false
 		for _, pkg := range proj.Packages {
 			if within(declFile, pkg.Root) {

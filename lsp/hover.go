@@ -7,6 +7,7 @@ package lsp
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -63,7 +64,7 @@ func (a *analysis) hoverText(t *target) string {
 			}
 			break
 		}
-		a.describeField(a.pr(), &md, t.obj, f, t.write, "field")
+		describeField(a.pr(), &md, t.obj, f, t.write, "field")
 
 	case tKey:
 		f, ok := keyOf(t.obj, t.name)
@@ -75,7 +76,7 @@ func (a *analysis) hoverText(t *target) string {
 		if _, ok := parentOf(t.path, len(t.path)-1).(*syntax.DictEntry); ok {
 			write = true
 		}
-		a.describeField(a.pr(), &md, t.obj, f, write, "key")
+		describeField(a.pr(), &md, t.obj, f, write, "key")
 
 	case tKwarg:
 		callee := a.typeOf(t.call.Fn)
@@ -95,7 +96,7 @@ func (a *analysis) hoverText(t *target) string {
 		md.code(s)
 		doc := a.callParamDoc(t.call, callee, c, t.name)
 		md.text(docText(doc))
-		md.text(a.typeLinks(typ))
+		md.text(typeLinks(typ))
 
 	case tLabel:
 		res := a.loadResult(t.load)
@@ -107,7 +108,7 @@ func (a *analysis) hoverText(t *target) string {
 			break
 		}
 		md.code(fmt.Sprintf("module %q", t.name))
-		md.text(a.link(a.moduleName(res.Path), syntax.MakePosition(&res.Path, 1, 1)))
+		md.text(link(filepath.Base(res.Path), syntax.MakePosition(&res.Path, 1, 1)))
 		if res.Module != nil {
 			md.text(docText(res.Module.Doc))
 		}
@@ -148,7 +149,7 @@ func innermostExprOf(path []syntax.Node) syntax.Expr {
 }
 
 // describeField describes a field or key.
-func (a *analysis) describeField(p *types.Printer, md *markdown, obj types.Type, f fieldInfo, write bool, what string) {
+func describeField(p *types.Printer, md *markdown, obj types.Type, f fieldInfo, write bool, what string) {
 	owner := ""
 	for _, m := range members(obj) {
 		if n := typeName(m); n != "" {
@@ -190,7 +191,7 @@ func (a *analysis) describeField(p *types.Printer, md *markdown, obj types.Type,
 		md.text(fmt.Sprintf("Accepts `%s` on assignment.", typeString(p, f.assign)))
 	}
 	md.text(docText(f.doc))
-	md.text(a.typeLinks(shown))
+	md.text(typeLinks(shown))
 }
 
 // paramIndex returns the index of the named non-residual parameter.
@@ -300,7 +301,7 @@ func (a *analysis) describeName(md *markdown, id *syntax.Ident, path []syntax.No
 	}
 	md.code(fmt.Sprintf("%s%s: %s", kind, id.Name, typeString(a.pr(), typ)))
 	md.text(a.declDoc(dm, did, b))
-	md.text(a.typeLinks(typ))
+	md.text(typeLinks(typ))
 }
 
 // declDoc returns the docs of a declaration: the docstring that
@@ -517,7 +518,7 @@ func (a *analysis) describeExport(md *markdown, m *iface.Module, name string) {
 	}
 	md.code(fmt.Sprintf("%s: %s", name, typeString(a.pr(), typ)))
 	md.text(docText(m.ExportDoc(name)))
-	md.text(a.typeLinks(typ))
+	md.text(typeLinks(typ))
 }
 
 // describeTypeArg describes a string argument of a type application:
@@ -552,7 +553,7 @@ func (a *analysis) describeTypeArg(md *markdown, t *target) {
 	if f, ok := a.pathField(base, t.name); ok {
 		md.text(docText(f.doc))
 	}
-	md.text(a.typeLinks(pt))
+	md.text(typeLinks(pt))
 }
 
 // pathField returns the last field of a path in a type.
@@ -605,7 +606,7 @@ func (a *analysis) describeClassMember(md *markdown, t *target) {
 		return
 	}
 	if f, ok := fieldOf(typ, t.name); ok {
-		a.describeField(a.pr(), md, typ, f, false, "field")
+		describeField(a.pr(), md, typ, f, false, "field")
 		return
 	}
 	if t.name == "__init__" {

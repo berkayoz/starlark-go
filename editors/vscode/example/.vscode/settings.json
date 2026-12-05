@@ -1,4 +1,0 @@
-{
-  "starlark.host.command": ["go", "run", "host/query.go", "{dir}"],
-  "starlark.host.markers": ["garden.yaml"]
-}

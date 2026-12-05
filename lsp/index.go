@@ -153,7 +153,7 @@ func (s *snapshot) staleDirs() []string {
 }
 
 // lister lists the files of a directory tree from the index, for
-// [project.Project.ListFiles].
+// [project.File.ListFiles].
 func (s *snapshot) lister(root string) ([]string, error) {
 	return s.listTree(root, nil)
 }

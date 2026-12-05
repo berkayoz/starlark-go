@@ -4,7 +4,7 @@
 
 // Package lsp implements a language server for Starlark, using the
 // static type system of package types, interface files (package
-// types/iface), and the host query (package lsp/host). See
+// types/iface), and project files (package lsp/project). See
 // doc/lsp.md for its documentation, and cmd/starlark-lsp for the
 // program.
 package lsp // import "go.starlark.net/lsp"
@@ -17,13 +17,11 @@ import (
 	"log"
 	"path/filepath"
 	"runtime/debug"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"go.starlark.net/lsp/host"
 	"go.starlark.net/lsp/internal/jsonrpc2"
 	"go.starlark.net/lsp/project"
 	"go.starlark.net/lsp/protocol"
@@ -34,12 +32,9 @@ type Options struct {
 	// DiagnosticDelay is the delay after a change before diagnostics
 	// are computed and published. The default is 200ms.
 	DiagnosticDelay time.Duration
-	// QueryDelay is the delay after a change to a file watched by a
-	// host before the host is asked again. The default is 500ms.
-	QueryDelay time.Duration
-	// Host says how to ask hosts about their projects (see package
-	// go.starlark.net/lsp/host). The "host" setting overrides it.
-	Host *host.Config
+	// RebuildDelay is the delay after a change to a watched file
+	// before the project's rebuild command runs. The default is 500ms.
+	RebuildDelay time.Duration
 	// Log, if non-nil, receives the server's log.
 	Log io.Writer
 }
@@ -62,12 +57,12 @@ type server struct {
 	watchKey    string // the watchers registered
 	watching    bool   // the client accepted the watchers
 
-	// errorsShown holds the files whose host query errors were
-	// published while not open (see diagnose).
-	errorsShown map[string]bool
-	loaded      map[string]bool // projects whose files were loaded (see projectKey)
+	// rebuildShown holds the files whose rebuild errors were
+	// published while not open (see publishRebuildErrors).
+	rebuildShown map[string]bool
+	loaded       map[string]bool // project files whose files were loaded
 
-	hosts *hostRunner
+	rebuild *rebuilder
 }
 
 type serverState int
@@ -113,18 +108,15 @@ func newServer(conn *jsonrpc2.Conn, opts *Options) *server {
 	if s.opts.DiagnosticDelay == 0 {
 		s.opts.DiagnosticDelay = 200 * time.Millisecond
 	}
-	if s.opts.QueryDelay == 0 {
-		s.opts.QueryDelay = 500 * time.Millisecond
+	if s.opts.RebuildDelay == 0 {
+		s.opts.RebuildDelay = 500 * time.Millisecond
 	}
 	logw := s.opts.Log
 	if logw == nil {
 		logw = io.Discard
 	}
 	s.logger = log.New(logw, "starlark-lsp: ", log.LstdFlags)
-	s.hosts = newHostRunner(s)
-	if s.opts.Host != nil {
-		s.session.Update(change{HostConfig: s.opts.Host})
-	}
+	s.rebuild = newRebuilder(s)
 	return s
 }
 
@@ -180,7 +172,7 @@ func (s *server) handle(ctx context.Context, req *jsonrpc2.Request, reply jsonrp
 		s.mu.Lock()
 		s.state = stateShutdown
 		s.mu.Unlock()
-		s.hosts.stop()
+		s.rebuild.stop()
 		reply(nil, nil)
 		return
 	}
@@ -250,7 +242,6 @@ func init() {
 		protocol.MethodCallHierarchyOutgoingCalls:       handler((*server).outgoingCalls),
 		protocol.MethodTextDocumentCodeAction:           handler((*server).codeAction),
 		protocol.MethodTextDocumentFormatting:           handler((*server).formatting),
-		methodDataSchemaFor:                             handler((*server).dataSchemaFor),
 	}
 }
 
@@ -319,11 +310,6 @@ func (s *server) initialize(params *protocol.InitializeParams) (any, error) {
 	s.state = stateInitialized
 	s.mu.Unlock()
 	s.session.Update(change{Folders: folders})
-	if opts, ok := params.InitializationOptions.(map[string]any); ok {
-		if cfg, ok := hostSetting(opts["host"]); ok {
-			s.session.Update(change{HostConfig: cfg})
-		}
-	}
 
 	encoding := protocol.PositionEncodingKindUTF16
 	if c.utf8 {
@@ -383,8 +369,7 @@ func (s *server) notify(ctx context.Context, method string, raw json.RawMessage)
 		if name == "" {
 			return nil
 		}
-		snap := s.session.Update(change{Overlays: map[string]*overlay{name: {Content: []byte(p.TextDocument.Text), Version: p.TextDocument.Version}}})
-		s.hosts.discover(snap)
+		s.session.Update(change{Overlays: map[string]*overlay{name: {Content: []byte(p.TextDocument.Text), Version: p.TextDocument.Version}}})
 		s.refreshDisk()
 		s.changed()
 	case protocol.MethodTextDocumentDidChange:
@@ -513,89 +498,56 @@ func (s *server) fetchConfiguration() {
 		return
 	}
 	var cfg struct {
-		DiagnosticDelay *int            `json:"diagnosticDelay"` // milliseconds
-		QueryDelay      *int            `json:"queryDelay"`      // milliseconds
-		Host            json.RawMessage `json:"host"`
+		DiagnosticDelay *int `json:"diagnosticDelay"` // milliseconds
+		RebuildDelay    *int `json:"rebuildDelay"`    // milliseconds
 	}
 	if json.Unmarshal(res[0], &cfg) != nil {
 		return
-	}
-	if len(cfg.Host) > 0 {
-		var v any
-		json.Unmarshal(cfg.Host, &v)
-		if hc, ok := hostSetting(v); ok && !sameHostConfig(hc, s.session.snapshot().hostConfig) {
-			s.hosts.reset()
-			snap := s.session.Update(change{HostConfig: hc})
-			s.hosts.discover(snap)
-			s.changed()
-		}
 	}
 	s.mu.Lock()
 	if cfg.DiagnosticDelay != nil && *cfg.DiagnosticDelay >= 0 {
 		s.opts.DiagnosticDelay = time.Duration(*cfg.DiagnosticDelay) * time.Millisecond
 	}
-	if cfg.QueryDelay != nil && *cfg.QueryDelay >= 0 {
-		s.opts.QueryDelay = time.Duration(*cfg.QueryDelay) * time.Millisecond
+	if cfg.RebuildDelay != nil && *cfg.RebuildDelay >= 0 {
+		s.opts.RebuildDelay = time.Duration(*cfg.RebuildDelay) * time.Millisecond
 	}
 	s.mu.Unlock()
 }
 
-// projects returns the projects of the workspace folders and of the
-// open files, in order: the hosts' answers, then the default projects
-// of folders without a host.
-func (s *server) projects(snap *snapshot) []*project.Project {
+// projects returns the project files of the workspace folders and of
+// the open files, in order.
+func (s *server) projects(snap *snapshot) []*project.File {
 	seen := make(map[string]bool)
-	var projs []*project.Project
-	add := func(p *project.Project) {
-		if key := projectKey(p); !seen[key] {
+	var projs []*project.File
+	add := func(p *project.File) {
+		if p == nil {
+			return
+		}
+		key := p.Path
+		if key == "" {
+			key = "default:" + p.Dir
+		}
+		if !seen[key] {
 			seen[key] = true
 			projs = append(projs, p)
 		}
 	}
-	// The answers for the folders (for markers within them, or
-	// above them) and for the open files.
-	for _, a := range snap.answers() {
-		for _, dir := range snap.Folders() {
-			if within(a.dir, dir) || within(dir, a.dir) {
-				add(a.proj)
+	for _, dir := range snap.Folders() {
+		for _, name := range findProjectFiles(snap, dir) {
+			if p, err := snap.projectOfDir(filepath.Dir(name)); err == nil {
+				add(p)
 			}
 		}
-	}
-	for _, name := range snap.OpenFiles() {
-		if p := snap.Project(name); p.Host {
+		if p, err := snap.projectOfDir(dir); err == nil {
 			add(p)
 		}
 	}
-	for _, dir := range snap.Folders() {
-		if snap.markerDir(dir) == "" {
-			add(snap.defaultProject(dir))
+	for _, name := range snap.OpenFiles() {
+		if p, err := snap.Project(name); err == nil && p.Path != "" {
+			add(p)
 		}
 	}
 	return projs
-}
-
-// hostSetting returns the host configuration of a "host" setting:
-// {"command": [...], "markers": [...]}.
-func hostSetting(v any) (*host.Config, bool) {
-	if v == nil {
-		return nil, false
-	}
-	data, err := json.Marshal(v)
-	if err != nil {
-		return nil, false
-	}
-	var cfg host.Config
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, false
-	}
-	return &cfg, true
-}
-
-func sameHostConfig(a, b *host.Config) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.Func == nil && b.Func == nil && slices.Equal(a.Command, b.Command) && slices.Equal(a.Markers, b.Markers)
 }
 
 // loadWorkspace loads the files of the workspace's projects that have
@@ -603,11 +555,13 @@ func sameHostConfig(a, b *host.Config) bool {
 // fast, and registers the file watchers.
 func (s *server) loadWorkspace() {
 	snap := s.session.snapshot()
-	s.hosts.discover(snap)
 	projs := s.projects(snap)
 	s.registerWatchers(snap, projs)
 	for _, p := range projs {
-		key := projectKey(p)
+		key := p.Path
+		if key == "" {
+			key = p.Dir
+		}
 		s.mu.Lock()
 		done := s.loaded[key]
 		s.loaded[key] = true
@@ -618,7 +572,7 @@ func (s *server) loadWorkspace() {
 		s.withProgress("Loading "+displayName(p), func(report func(msg string, pct uint32)) {
 			files, err := p.ListFiles(snap.lister)
 			if err != nil {
-				s.logf("listing files of %s: %v", p.Dir, err)
+				s.logf("listing files of %s: %v", p.Path, err)
 			}
 			for i, name := range files {
 				if i%20 == 0 {
@@ -631,19 +585,11 @@ func (s *server) loadWorkspace() {
 	s.changed()
 }
 
-// projectKey identifies a project.
-func projectKey(p *project.Project) string {
-	if p.Host {
-		return "host:" + p.Dir
+func displayName(p *project.File) string {
+	if p.Path == "" {
+		return p.Dir
 	}
-	return "default:" + p.Dir
-}
-
-func displayName(p *project.Project) string {
-	if p.Host {
-		return filepath.Base(p.Dir)
-	}
-	return p.Dir
+	return filepath.Base(filepath.Dir(p.Path)) + "/" + project.FileName
 }
 
 // withProgress runs f, reporting work-done progress to the client if
@@ -678,6 +624,7 @@ func (s *server) withProgress(title string, f func(report func(msg string, pct u
 // filesChanged handles changes to files on disk.
 func (s *server) filesChanged(changes []protocol.FileEvent) {
 	var names, dirs []string
+	projectChanged := false
 	for _, c := range changes {
 		name := uriToPath(c.URI)
 		if name == "" {
@@ -688,6 +635,9 @@ func (s *server) filesChanged(changes []protocol.FileEvent) {
 			// A created or deleted file (or directory) changes the
 			// listing of its directory.
 			dirs = append(dirs, filepath.Dir(name), name)
+		}
+		if filepath.Base(name) == project.FileName {
+			projectChanged = true
 		}
 	}
 	if len(names) == 0 {
@@ -700,8 +650,24 @@ func (s *server) filesChanged(changes []protocol.FileEvent) {
 			s.session.forget(name)
 		}
 	}
-	// Ask again the hosts that watch the files.
-	s.hosts.filesChanged(old, names)
+	if projectChanged {
+		s.mu.Lock()
+		for _, name := range names {
+			delete(s.loaded, name)
+		}
+		s.mu.Unlock()
+		go s.loadWorkspace()
+	}
+	// Run the rebuild commands of the projects that watch the files.
+	for _, p := range s.projects(old) {
+		for _, name := range names {
+			if p.MatchWatch(name) {
+				s.rebuild.trigger(p, name)
+				break
+			}
+		}
+	}
+	_ = snap
 	s.changed()
 }
 
@@ -716,23 +682,19 @@ func (s *server) changed() {
 }
 
 // registerWatchers registers the watched files with the client.
-func (s *server) registerWatchers(snap *snapshot, projs []*project.Project) {
+func (s *server) registerWatchers(snap *snapshot, projs []*project.File) {
 	caps := s.capabilities()
 	if !caps.dynamicWatch {
 		return
 	}
-	globs := []string{"**/*.stari", "**/*.star"}
+	globs := []string{"**/" + project.FileName, "**/*.stari", "**/*.star"}
 	type rel struct{ base, pattern string }
 	var rels []rel
 	dirs := make(map[string]bool)
-	for _, w := range s.hosts.watchPatterns(snap) {
-		if w.base == "" {
-			globs = append(globs, w.pattern)
-		} else {
-			rels = append(rels, rel{w.base, w.pattern})
-		}
-	}
 	for _, p := range projs {
+		for _, w := range p.WatchPatterns() {
+			rels = append(rels, rel{w.Base, w.Pattern})
+		}
 		// Directories outside the workspace that hold interface
 		// files, such as label directories and environments.
 		for _, pkg := range p.Packages {

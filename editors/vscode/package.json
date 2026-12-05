@@ -14,19 +14,8 @@
     "workspace"
   ],
   "activationEvents": [
-    "onLanguage:starlark",
-    "onLanguage:yaml"
+    "onLanguage:starlark"
   ],
-  "capabilities": {
-    "untrustedWorkspaces": {
-      "supported": "limited",
-      "description": "The host query runs a program, so its settings are ignored in untrusted workspaces.",
-      "restrictedConfigurations": [
-        "starlark.host.command",
-        "starlark.host.markers"
-      ]
-    }
-  },
   "contributes": {
     "configuration": {
       "title": "Starlark",
@@ -43,22 +32,6 @@
           },
           "default": [],
           "description": "Arguments passed to starlark-lsp. With none, it serves LSP over stdio."
-        },
-        "starlark.host.command": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": [],
-          "markdownDescription": "The host query: the program and arguments that print, as JSON, what the host that embeds Starlark knows about a project (its packages, labels, environments and schemas). `{dir}` is replaced by the directory of the nearest marker. It runs a program, so it is ignored in untrusted workspaces. See doc/lsp.md, \"The host query\"."
-        },
-        "starlark.host.markers": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": [],
-          "markdownDescription": "Names of the files that mark the directory of a host's project, such as the host's configuration file. The host command runs in the nearest such directory above a file."
         },
         "starlark.trace.server": {
           "type": "string",
