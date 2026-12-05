@@ -22,15 +22,28 @@ func uriToPath(uri protocol.DocumentURI) string {
 	}
 	p := u.Path
 	if runtime.GOOS == "windows" {
-		// file:///C:/x => C:/x
-		if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
-			p = p[1:]
-		}
-		if u.Host != "" {
-			p = `\\` + u.Host + p
-		}
+		p = windowsPath(p, u.Host)
 	}
 	return filepath.Clean(filepath.FromSlash(p))
+}
+
+// windowsPath returns the Windows file name (with slashes) of the path
+// and host of a file URI: "/c:/x" => "C:/x", and a UNC name if host is
+// set. The drive letter is upper-cased, as in the names the operating
+// system returns, since VS Code sends it in lower case
+// (file:///c%3A/x), and the same file must have the same name
+// whichever way it was found.
+func windowsPath(p, host string) string {
+	if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+		p = p[1:]
+	}
+	if len(p) >= 2 && p[1] == ':' && 'a' <= p[0] && p[0] <= 'z' {
+		p = string(p[0]-'a'+'A') + p[1:]
+	}
+	if host != "" {
+		p = "//" + host + p
+	}
+	return p
 }
 
 // pathToURI returns the file URI of a file name.
