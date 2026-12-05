@@ -8,25 +8,36 @@ references, renaming, symbols, call hierarchy, code actions and
 formatting. It is built on the static type system described in
 [types.md](types.md).
 
-The host doesn't embed or wrap the server. It supplies two kinds of
-files:
+Starlark leaves the meaning of `load()` module strings to the host. So
+only the host knows what its labels mean, which names its files
+predeclare, and which types it derives from its users' data. The host
+doesn't embed or wrap the server, and nothing is generated or stored
+per project. Instead it reports facts, in standard formats, at run
+time:
 
-- **interface files** (`.stari`), which declare the names it
+- **The host query.** The server runs a host command that prints, as
+  JSON, the host's packages (label mapping, dialect, predeclared
+  environments), the JSON Schemas behind schema-backed labels, the
+  schemas of its data files, and the files to watch. See
+  [The host query](#the-host-query).
+- **Host interface files** (`.stari`), static files that the host
+  ships with its releases, which declare its built-ins: the names it
   predeclares and the modules it provides (see
-  [Interface files](types.md#interface-files));
-- **a project file** (`starlark-project.json`), which says how load
-  labels resolve and which interface files apply to which source files.
+  [Host interface files](#host-interface-files)).
+- **JSON Schemas**, from which the language tooling computes types
+  (see [Types from JSON Schema](types.md#types-from-json-schema)).
+
+The language tooling does all the type work.
 
 **This document and the server are unstable and may change.**
 
 Contents:
 
 - [Running the server](#running-the-server)
-- [The project file](#the-project-file)
+- [The host query](#the-host-query)
 - [Load labels](#load-labels)
-- [Predeclared environments and interface files](#predeclared-environments-and-interface-files)
-- [The rebuild command](#the-rebuild-command)
-- [Without a project file](#without-a-project-file)
+- [Host interface files](#host-interface-files)
+- [Without a host](#without-a-host)
 - [Features](#features)
 - [Protocol](#protocol)
 - [Architecture](#architecture)
@@ -38,7 +49,7 @@ Contents:
 
 ```
 starlark-lsp [serve] [-log file]
-starlark-lsp check [-project file] [path ...]
+starlark-lsp check [--host-command command] [--host-marker name ...] [path ...]
 ```
 
 With no subcommand (or `serve`), it serves the Language Server
@@ -48,29 +59,64 @@ Protocol over standard input and output. It accepts and ignores
 `starlark-lsp check` reports the parse, resolve, load and type errors
 of files and directories, as the server would, one per line in the
 form `file:line:col: message`. It exits with status 1 if there are
-errors and 2 if something couldn't be read. It is meant for continuous
-integration, like `tsc`, `pyright` and `gopls check`.
+errors and 2 if something couldn't be read or a host query failed. It
+is meant for continuous integration, like `tsc`, `pyright` and
+`gopls check`.
 
 - A **file** is checked as it is.
 - A **directory** stands for the files under it that belong to its
-  project (the project's packages, `include` and `exclude`). Outside
-  any project, that means the `.star` files under it.
+  project (the host's packages, `include` and `exclude`). Without a
+  host, that means the `.star` files under it.
 - With no arguments, it checks the current directory.
-- `-project file` uses that project file for every file, instead of
-  the one found by walking up from each.
+- `--host-command` and `--host-marker` (repeatable) ask the host, as
+  the `host` setting does. The command is split into words as a shell
+  would, with quotes and backslashes but no expansions.
 
 The same check is available to Go programs as `lsp.Check(paths, opts)`.
+`CheckOptions.Host` is a `host.Config`: a command and markers, or
+markers and an in-process function
+`func(ctx context.Context, dir string) (*host.Answer, error)`, with
+which a host's own tests check its users' packages with nothing written
+and no process.
 
 A minimal VS Code client is in [`editors/vscode`](../editors/vscode).
 
-## The project file
+## The host query
 
-The project file is named `starlark-project.json`. The server finds it
-by walking up from a source file's directory, the way `tsconfig.json`,
-`pyrightconfig.json` and `compile_commands.json` are found, and reloads
-it when it changes. Its JSON Schema is
-[`lsp/project/starlark-project.schema.json`](../lsp/project/starlark-project.schema.json).
-Go programs can read and write it with package `go.starlark.net/lsp/project`.
+The server asks the host about a project by running a command. This
+follows **pyright**, which asks the configured Python interpreter for
+`sys.path` by running a script in it, and **starpls**, a Starlark
+language server for Bazel, which runs `bazel mod dump_repo_mapping` to
+learn what `@repo` labels mean. Both then do the type work
+themselves, as this server does.
+
+### The setting
+
+The server setting `host` (in `initializationOptions`, and in the
+`starlark` section of `workspace/configuration`) says how to ask:
+
+```json
+"host": {"command": ["tool", "starlark-query", "{dir}"], "markers": ["tool.yaml"]}
+```
+
+- When a file is opened, or a workspace folder added, the server walks
+  up from it, stopping at the workspace folder that contains it (or
+  at the root, for a file outside every folder), to the nearest
+  directory that contains a marker, such as the host's configuration
+  file.
+- It runs the command there, with `{dir}` (anywhere in an argument)
+  replaced by that directory: directly, not through a shell. The
+  command prints one JSON document (the *answer*) on its standard
+  output and exits.
+- Since it runs a program, the VS Code client declares the setting in
+  `restrictedConfigurations`: a workspace's value is ignored until the
+  workspace is trusted.
+
+Go programs pass `Options.Host` to `lsp.Serve`, which may answer in
+process (`host.Config.Func`). Package `go.starlark.net/lsp/host`
+defines the setting and the answer as Go types.
+
+### The answer
 
 ```json
 {
@@ -83,58 +129,111 @@ Go programs can read and write it with package `go.starlark.net/lsp/project`.
       "exclude": ["vendor/**"],
       "labels": {
         "@dep": "../dep",
-        "@host": "/abs/cache/host-stubs/v1",
-        "@env": "/abs/cache/env"
+        "@host": "/opt/tool/starlark/v1",
+        "@env": "/opt/tool/starlark/env",
+        "@values": {"schema": "app values"}
       },
+      "repoDefault": "lib.star",
       "predeclared": [
-        {"files": "tests/**/*.star", "interface": "/abs/cache/env/app-tests.stari"},
-        {"files": "**/*.star", "interface": "/abs/cache/env/app.stari"}
+        {"files": "tests/**/*.star", "interface": "/opt/tool/starlark/env/test.stari"},
+        {"files": "**/*.star", "interface": "/opt/tool/starlark/env/app.stari"}
       ],
       "dialect": {"typeSyntax": true, "staticTypeCheck": true, "checkUntypedCalls": true}
     },
-    {"name": "@dep", "root": "../dep"}
+    {"name": "@dep", "root": "../dep", "labels": {"@values": {"schema": "dep values"}}}
   ],
-  "rebuild": {
-    "command": ["host-tool", "write-project"],
-    "cwd": ".",
-    "watch": ["**/host.yaml", "schema.star"]
-  }
+  "schemas": {
+    "modules": {
+      "app values": {
+        "doc": "The values of the application.",
+        "exports": {
+          "Values": {"file": "values.schema.yaml"},
+          "Deployment": {
+            "file": "/opt/tool/openapi.json",
+            "pointer": "/components/schemas/io.k8s.api.apps.v1.Deployment",
+            "dialect": "openapi-3.0",
+            "patch": {"properties": {"status": null}}
+          }
+        }
+      },
+      "dep values": {
+        "exports": {
+          "Values": {
+            "schema": {"type": "object", "properties": {"replicas": {"type": "integer"}}},
+            "location": {"file": "/src/tool/values.go", "line": 42}
+          }
+        }
+      }
+    },
+    "rewrites": {
+      "x-tool-int-or-string": {"type": null, "anyOf": [{"type": "integer"}, {"type": "string"}]}
+    }
+  },
+  "dataSchemas": [
+    {"files": "**/values.yaml", "schema": {"file": "values.schema.yaml", "document": 0}}
+  ],
+  "watch": ["tool.yaml", "values.schema.yaml", "../dep/**/*.star"]
 }
 ```
 
-Relative paths are relative to the directory of the project file. A
-file with an unknown property, or any other error, is reported as a
-diagnostic at the top of each file of the project; the server then
-uses the [defaults](#without-a-project-file).
+Relative file names are relative to the marker's directory. An answer
+with an unknown property, or any other error, is a failure (below).
 
-### version
+- **`version`** must be `1`.
+- **`packages`** are the package model, below.
+- **`schemas.modules`** are the schema-backed modules, by name. A
+  package's label maps to one with `{"schema": "name"}`. Each has
+  `exports`, from an exported name to a schema reference, and an
+  optional `doc`. A reference is either:
+  - a `file` (JSON or YAML), with an optional YAML `document` index and
+    a JSON `pointer` within it (`""`, the default, is the whole
+    document);
+  - or an inline `schema`, with an optional `location` (`file` and
+    `line`) for go to definition and links.
 
-Must be `1`.
+  In both cases it has an optional `dialect` (`2020-12`, the default,
+  `openapi-3.0` or `openapi-3.1`) and an optional JSON Merge Patch,
+  `patch` (RFC 7386), applied before mapping. The types are computed
+  as [Types from JSON Schema](types.md#types-from-json-schema)
+  describes.
+- **`schemas.rewrites`** is the host's keyword-rewrite table, for
+  schemas it takes from its users, which use its own vendor keywords
+  (see [Keyword rewrites](types.md#keyword-rewrites)). It applies to
+  every module and data schema.
+- **`dataSchemas`** map a glob of non-Starlark data files, relative to
+  the marker's directory, to a schema reference: the first whose glob
+  matches a file applies. Editors validate those files with them
+  (see [Protocol](#protocol)).
+- **`watch`** are globs of the files whose changes call for asking
+  again. A glob is relative to the marker's directory, and may begin
+  with `../` segments to name files outside it, such as the schema
+  files of a sibling dependency (`"../dep/**/*.star"`), as tsconfig's
+  `include` accepts `../shared/**`; or it is an absolute path, as
+  pyright's `extraPaths` are. A file matches a relative glob by its
+  name relative to the directory, and an absolute one by its absolute
+  name. (`Project.WatchPatterns` splits each glob into an absolute base
+  directory and the rest.) The markers are always watched, and so are
+  the schema files of the answer: a change to a schema file recomputes
+  its types without asking again.
 
-### packages
+### Packages
 
 Packages are separate label namespaces.
 
 - **Membership.** A file belongs to the package with the innermost
   `root` that contains it. Package roots may nest.
-- **Label directories.** A file outside every root but inside a
-  directory that a package maps a label to belongs to that package,
-  except that `//` means the label's directory. Such directories
-  include a directory of host interface files mapped to `@host`. This
-  lets such files load each other with `//` labels. (See
-  [Unusual choices](#unusual-choices-and-why).)
-- **Files outside the project directory.** Such label directories
-  (and package roots) are often outside the project file's directory,
-  in a cache, with no project file above them. A file found there,
-  for which walking up finds no project file, belongs to a project the
-  server knows whose package root or label directory contains it: the
-  project of the file that loaded it, if any, or else the first of the
-  projects found so far (by walking up from other files and from the
-  workspace folders), in order of their file names. So a `.star`
-  module in a cache directory, loaded through `@std//names`, gets the
-  predeclared environment of the package rooted there, and its `//`
-  labels resolve against its directory. `starlark-lsp check` does the
-  same without `-project`.
+- **Files outside every package root** (dependency directories, host
+  interface directories, a cache) belong to the package that loaded
+  them, among the current answers. Then `//` means the label
+  directory that contains the file, or the file's own directory. So
+  shipped interface files load each other with `//` labels, and a
+  `.star` module in a cache directory, loaded through `@std//names`,
+  resolves its labels as the package that loads it does. A file
+  opened directly, with no marker above it, belongs to the package
+  that loaded it, or else to the first answer (in order of directory)
+  with a package root or label directory containing it, or the
+  directory of one of its predeclared environments. `starlark-lsp
+  check` does the same. (See [Unusual choices](#unusual-choices-and-why).)
 
 The fields of a package are:
 
@@ -148,13 +247,15 @@ The fields of a package are:
     and `[...]` match within a segment.
   - Directories whose names start with `.` are skipped.
 - `labels`: maps the repository part of a label, `//` or `@name`, to a
-  directory. `//` defaults to the root.
+  directory (`//` defaults to the root), or `@name` to a schema-backed
+  module, `{"schema": "name"}`.
 - `repoDefault`: the file that a label naming only a repository,
   `@name`, loads: a slash-separated path relative to the repository's
   directory, such as `"lib.star"`. Then `load("@redis", "x")` means
   `load("@redis//lib.star", "x")`. Without it, `@name` is an invalid
-  label. (Bazel resolves `@repo` to `@repo//:repo`; since the default
-  file differs between hosts, it is configurable here.)
+  label, unless it names a schema-backed module. (Bazel resolves
+  `@repo` to `@repo//:repo`; since the default file differs between
+  hosts, it is configurable here.)
 - `predeclared`: a list of `{"files": glob, "interface": file}`
   entries. The first entry whose glob (relative to the root) matches a
   file gives that file's predeclared environment.
@@ -168,9 +269,33 @@ The fields of a package are:
 
   Interface files always use the interface-file options.
 
-### rebuild
+Package `go.starlark.net/lsp/project` implements the package model
+(`Resolve`, `Label`, `RepoLabel`, `PackageOf`, `WatchPatterns`).
 
-`rebuild` is optional; see [The rebuild command](#the-rebuild-command).
+### Watching and errors
+
+When the client reports a change to a watched file
+(`workspace/didChangeWatchedFiles`), the server does the following:
+
+1. It waits for a pause in changes, the query delay (500ms by default;
+   set it with the `queryDelay` setting).
+2. It runs the command again, one run at a time per directory, with a
+   work-done progress report titled "Updating project". Unsaved
+   buffers are not sent: the host reads the disk.
+3. On success, it reloads the labels, the schema-backed modules and
+   the diagnostics.
+4. On failure (a non-zero exit, invalid JSON, or a run longer than five
+   minutes), it keeps the last good answer and reports the command's
+   standard error in two ways:
+   - through `window/showMessage`;
+   - as a diagnostic at the top of each file that triggered the run
+     (the opened file, or the changed watched file).
+
+   The next successful run clears the diagnostic. It is published
+   whether or not the file is open. Without a good answer, the files
+   have the [defaults](#without-a-host).
+
+The diagnostics of a file wait for the first answer of its host.
 
 ## Load labels
 
@@ -185,6 +310,7 @@ file name as follows, given the package of the loading file:
 | `@//path/x.star` | the same as `//path/x.star` |
 | `:x.star`, `x.star`, `sub/x.star` | the directory of the loading file (relative labels) |
 | `@name` | the file `repoDefault` in the directory of `labels["@name"]`, if the package has a `repoDefault` |
+| `@name`, mapped to `{"schema": "m"}` | the schema-backed module `m` (`@name//...` is an error) |
 
 - **Paths** use `/`. A path may not contain empty, `.` or `..`
   segments, so a label can't escape the directory it is relative to.
@@ -208,7 +334,7 @@ writes labels the same way:
   only a `.pyi` stub). It is written without an extension, `x`. A
   `.stari` label is never written;
 - `@name` alone is written when the package has a `repoDefault` and
-  `@name` loads the same file;
+  `@name` loads the same file, and for a schema-backed module;
 - among the labels for the file, the shortest is chosen, with `//`
   preferred among labels of equal length.
 
@@ -226,7 +352,15 @@ label resolves to exactly the file (`Package.RepoLabel`). The editor,
 which reads the file system, chooses which file to name and drops
 `.stari`.
 
-## Predeclared environments and interface files
+## Host interface files
+
+A host describes its built-ins with static `.stari` interface files
+that it ships with its releases: written once, never generated per
+project. Its answer maps a label to their directory (such as `@host`
+above) and names its environments in `predeclared`. This follows
+**lua-language-server's addons** for hosts that embed Lua,
+**typeshed**, and the **`.d.ts` files** that npm packages ship. See
+[types.md](types.md#interface-files) for their syntax.
 
 A `.star` file's names are resolved in three layers:
 
@@ -239,65 +373,48 @@ A `.star` file's names are resolved in three layers:
 
 Interface files have no predeclared environment. They load what they
 need, and `Literal`, `TypedDict`, `Required` and `NotRequired` are
-available in them without loading. An environment's interface file
-loads host modules through labels, so its directory should be mapped
-to a label (such as `@env` above) to make it part of a package.
+available in them without loading.
 
-See [types.md](types.md#interface-files) for the syntax of interface
-files. Everything the server does in `.star` files also works in
-`.stari` files: diagnostics, hover, go to definition (on a type in a
-field annotation, a return type, a loaded type), references, symbols
-and so on. Generated interface files often live outside the
-workspace (in a cache directory). The server watches them, and
+**Per-package environments.** A predeclared environment is shipped
+once by the host and shared by every package, but it is instantiated
+per package: its `load()`s resolve with the label mapping of the
+package whose file uses it, not by the interface file's own location
+(which is outside every package root). So one shipped `env.stari` that
+does
+
+```python
+load("@values", _Values = "Values")
+
+values: _Values
+```
+
+gives each package its own `Values`, from the schema-backed `@values`
+of that package. The files that the environment loads, outside every
+package root, are instantiated the same way. The server keeps a
+loader per package, and caches modules by content and dependencies,
+so the packages share every module whose loads resolve alike. This is
+what lets shipped files stay static.
+
+**Schema-backed modules.** The interface file of a schema-backed
+module is computed from its schemas (`jsonschema.Generate`), and never
+written. It is loaded like any interface file, so everything below
+works on its types: hover (with the schema's `description`),
+completion, signature help, references, diagnostics, label completion
+and auto-import. Go to definition and the links of hover go to the
+schema: the file and line of the schema object, or, for an inline
+schema, the host's `location`.
+
+Everything the server does in `.star` files also works in `.stari`
+files: diagnostics, hover, go to definition (on a type in a field
+annotation, a return type, a loaded type), references, symbols and so
+on. Shipped interface files often live outside the workspace (in an
+installation or cache directory). The server watches them, and
 [rename](#features) refuses names declared in them.
 
-## The rebuild command
+## Without a host
 
-Some hosts derive interface files by evaluating user code, for example
-a schema written in Starlark. The project file can name a command that
-regenerates the project's derived files, such as the project file
-itself and the interface files:
-
-- `command` (required): the program and its arguments. It is run
-  directly, not by a shell.
-- `cwd`: the working directory. It defaults to the directory of the
-  project file.
-- `watch`: globs of the files whose changes trigger the command.
-  A glob is relative to the directory of the project file, and may
-  begin with `../` segments to name files outside it, such as the
-  schema files of a sibling dependency (`"../dep/**/*.star"`), as
-  tsconfig's `include` accepts `../shared/**`; or it is an absolute
-  path, as pyright's `extraPaths` are. A file matches a relative glob
-  by its name relative to the project directory, and an absolute one
-  by its absolute name. (`File.WatchPatterns` splits each glob into an
-  absolute base directory and the rest.)
-
-When the client reports a change to a watched file
-(`workspace/didChangeWatchedFiles`), the server does the following:
-
-1. It waits for a pause in changes, the rebuild delay (500ms by
-   default; set it with the `rebuildDelay` setting).
-2. It runs the command, one run at a time, with a work-done progress
-   report titled "Rebuilding".
-3. On success, it rereads everything from disk, including the project
-   file and the interface files, then reloads the project and
-   recomputes diagnostics.
-4. On failure (a non-zero exit, or a run longer than five minutes), it
-   keeps the last good state and reports the command's standard error
-   in two ways:
-   - through `window/showMessage`;
-   - as a diagnostic at the top of each file that triggered the run.
-
-   The next successful run clears the diagnostic. It is published
-   whether or not the file is open.
-
-gopls and rust-analyzer similarly ask the build tool for project
-information.
-
-## Without a project file
-
-A file with no `starlark-project.json` in its directory or any
-ancestor still gets every feature, with these defaults:
+A file with no marker above it (or with a `host` setting that names no
+command) still gets every feature, with these defaults:
 
 - the file's directory is the root of its only package, and `//` maps
   to it;
@@ -307,8 +424,8 @@ ancestor still gets every feature, with these defaults:
 - the dialect has the defaults above: the type syntax and static
   checking of annotated code are on, and `checkUntypedCalls` is off.
 
-A workspace folder without a project file is treated the same way, as
-a project of the `.star` files under it.
+A workspace folder without a host is treated the same way, as a
+project of the `.star` files under it.
 
 ## Features
 
@@ -327,8 +444,7 @@ pyright does by default. They cover:
 - resolve errors, with "did you mean" suggestions;
 - load errors;
 - type errors, according to the package's dialect;
-- errors in the project file;
-- failures of the rebuild command.
+- failures of the host query.
 
 Diagnostics are updated while typing, after a short pause (200ms by
 default; set it with the `diagnosticDelay` setting). The server
@@ -345,7 +461,7 @@ servers use, gopls, rust-analyzer and clangd among them. Pull lets
 the client decide when diagnostics are computed. That matters when
 they're expensive, but checking a file here takes milliseconds and
 the results are cached. Offering both would mean two code paths, and
-rebuild errors for files that aren't open would need pushing anyway,
+host query errors for files that aren't open would need pushing anyway,
 or workspace pull.
 
 A diagnostic with a spelling suggestion carries it in its `data`, for
@@ -478,7 +594,9 @@ and `,`; it retriggers on `=`.
 - **A load label** goes to the module file. **A load symbol string**
   goes to the symbol's definition.
 - **An attribute or field** goes to its declaration, such as the
-  field's line in an interface file. **A dict key** in a literal with
+  field's line in an interface file, or, for a type computed from a
+  schema, the property in the schema file (or the host's `location`
+  of an inline schema). **A dict key** in a literal with
   a shape goes to the key's declaration.
 - **A keyword argument** goes to the parameter, or for a record
   constructor, to the field.
@@ -606,15 +724,17 @@ The server:
   repeat the work for the next.
 - **Progress.** Reports work-done progress while a project loads
   ("Loading …"; the server preloads each project's files so later
-  requests are fast) and while the rebuild command runs.
+  requests are fast) and while the host query runs ("Updating
+  project").
 - **Workspace folders.** Supports multiple workspace folders, with
   `workspace/didChangeWorkspaceFolders`.
 - **Watched files.** Registers `workspace/didChangeWatchedFiles`
   dynamically, when the client supports it, for:
-  - `**/starlark-project.json`, `**/*.stari` and `**/*.star`;
-  - the rebuild command's watch globs, each as the directory of its
-    leading segments without glob characters (resolving `../`) and the
-    rest, as a relative pattern where the client supports them;
+  - `**/*.stari`, `**/*.star` and `**/MARKER` for each host marker;
+  - the hosts' watch globs, each as the directory of its leading
+    segments without glob characters (resolving `../`) and the rest,
+    as a relative pattern where the client supports them;
+  - the schema files of the hosts' answers;
   - the label directories and environment directories outside the
     workspace, as relative patterns where the client supports them.
 
@@ -624,15 +744,27 @@ The server:
   checks the files it has read from disk itself. It compares their
   size and modification time when a file is opened or saved, and
   before references, rename and workspace symbols. A changed file is
-  handled as if the client had reported it, including starting the
-  rebuild command if the file matches its watch globs. Without
+  handled as if the client had reported it, including asking its host
+  again if the file matches the host's watch globs. Without
   watchers, the server only notices files that it has read.
 - **Diagnostics.** Pushes them (`textDocument/publishDiagnostics`).
 - **Configuration.** Reads the `starlark` section of
   `workspace/configuration`, at startup and on
   `workspace/didChangeConfiguration`:
+  - `host`, `{"command": [...], "markers": [...]}` (see
+    [The host query](#the-host-query)); also read from
+    `initializationOptions`;
   - `diagnosticDelay`, in milliseconds (default 200);
-  - `rebuildDelay`, in milliseconds (default 500).
+  - `queryDelay`, in milliseconds (default 500).
+- **Data-file schemas.** The request `starlark/dataSchemaFor`, with
+  params `{"uri": ...}`, returns the schema of a data file from its
+  host's `dataSchemas`, or `null`: `{"id", "name", "content"}`, where
+  `content` is a standalone JSON Schema with the reference's merge
+  patch and the host's keyword rewrites applied
+  (`jsonschema.DataSchema`), and `id` identifies it. It waits for the
+  host's first answer. The notification `starlark/dataSchemasChanged`
+  follows each new answer. The VS Code client passes the schemas to
+  the YAML extension.
 - **Rename edits.** Uses `documentChanges` with change annotations in
   rename edits when the client supports them, and `changes`
   otherwise.
@@ -643,9 +775,19 @@ As in gopls, the server's state is a sequence of immutable snapshots
 (in `lsp/snapshot.go`).
 
 - **Snapshots.** Every change (an edit, a file changed on disk, a
-  rebuild) makes a new snapshot from the previous one. A snapshot holds
-  the contents of open files and memoizes what it reads from disk, the
-  project files it finds, and the modules it loads.
+  host's answer) makes a new snapshot from the previous one. A snapshot
+  holds the contents of open files and the hosts' answers, and memoizes
+  what it reads from disk, the markers it finds, the schema-backed
+  modules it computes, and the modules it loads.
+- **Load contexts.** A snapshot has a loader per package (in
+  `lsp/context.go`), so that predeclared environments, and the files
+  outside every package root that they load, are instantiated per
+  package (see [Host interface files](#host-interface-files)).
+- **Schema-backed modules.** Their interface files are computed from
+  their schemas and served through the loader's `ReadFile`, at a name
+  under the directory `.starlark-schema` of the marker's directory,
+  which exists only for the server. A `jsonschema.Cache` parses each
+  schema file once by content, and maps only what the exports reach.
 - **Directory index.** The file lists that references, rename,
   workspace symbols, auto-import and load-label completion need come
   from directory listings that are memoized like file contents. They
@@ -675,21 +817,27 @@ completion of the literal's values in a few milliseconds
 
 ## How a host integrates
 
-1. **Generate interface files** from the Go types the runtime uses,
-   with package `go.starlark.net/types/stubgen`. Typically there is one
-   interface file per module the host provides, and one per predeclared
-   environment.
-2. **Test them** with `stubgen.CompareModule` against the real types
-   (a stubtest-style test), so the two can't drift apart.
-3. **Write `starlark-project.json`** for the user's files:
-   - the packages and their roots;
-   - label directories for the host's interface files (for example
-     `@host`) and for its environments;
-   - the `predeclared` entries;
-   - the dialect.
-4. **Optionally, provide a rebuild command** if some interface files
-   depend on user code, with the files it depends on as `watch` globs.
-5. **Run `starlark-lsp check` in CI** with the same project file.
+1. **Ship interface files** for the host's built-ins, written once,
+   with its releases: one per module the host provides, and one per
+   predeclared environment. Package `go.starlark.net/types/stubgen`
+   writes them from the Go types the runtime uses, and
+   `stubgen.CompareModule` tests them against the real types (a
+   stubtest-style test), so the two can't drift apart.
+2. **Describe data with JSON Schemas**, and report them in the answer
+   as schema-backed modules and data schemas. Use the same mapping at
+   run time (`jsonschema.Generate` and `Module.Load`), so that the
+   host's checks and the editor agree. Vendor keywords
+   (`x-starlark-type`, `x-starlark-base`, ...) say what a schema can't;
+   `rewrites` adapt schemas with the host's own keywords.
+3. **Add a query command** that prints the answer for the directory of
+   the host's configuration file: the packages and their roots, label
+   directories for the shipped interface files (for example `@host`),
+   schema-backed labels, the `predeclared` entries, the dialect, and
+   the files to watch.
+4. **Test it in process**, with `lsp.Check` and `CheckOptions.Host`
+   set to a function that calls the host's own code.
+5. **Run `starlark-lsp check --host-command ... --host-marker ...` in
+   CI.**
 
 Host-specific checks, such as lint, are out of scope. Deliver them
 through standard formats like SARIF and the editors' linter
@@ -697,15 +845,23 @@ integrations.
 
 ## Unusual choices, and why
 
-- **The rebuild command.** This is needed because a host may derive
-  interface files by evaluating user code, which a static server
-  can't do. It follows gopls's and rust-analyzer's practice of asking
-  the build tool for project information.
-- **Label directories belong to packages.** Generated interface files
-  usually live outside the workspace, in a cache, and load each other
-  and are loaded by user files. Treating a label directory as part of
-  the package that maps it gives those files a label namespace without
-  a project file of their own.
+- **The host query, not generated files.** Hosts used to write a
+  project file, and interface files derived from user code, to disk.
+  Generated files sat in users' repositories and caches, and a fresh
+  checkout showed errors until someone ran the host's command. Now the
+  host reports facts at run time, as pyright and starpls ask Python and
+  Bazel, and the language tooling computes the types, from schemas, as
+  F# type providers do.
+- **Files outside every root belong to the package that loads them.**
+  Shipped interface files live outside the workspace, in an
+  installation or cache directory, and load each other and are loaded
+  by user files. Treating them as part of the package that loads them
+  gives them a label namespace without a project of their own, and
+  lets one shipped environment serve every package.
+- **Schema-backed modules are interface files.** The types of a
+  schema-backed module are written as an interface file that exists
+  only in the server, so every feature that works on interface files
+  works on them, and their positions map back to the schema.
 - **Completing incomplete code with a placeholder.** The Starlark
   parser doesn't recover from errors, and the dict-key, keyword and
   string completions above need the syntax tree around the cursor.
@@ -728,23 +884,32 @@ The server's tests are marker tests, as in gopls, rust-analyzer,
 pyright and clangd.
 
 - **Fixtures.** Each fixture project in `lsp/testdata/*.txtar` is a
-  txtar archive of source files, interface files and a project file.
+  txtar archive of source files, interface files and the host's
+  files: a `starlark-host.json` that a test host returns as its
+  answer, or the garden planner's `garden.yaml`.
   In a file, `‸` marks a cursor, and `#@ directive: expectation`
   comments next to it state the expected answer. See
   `lsp/marker_test.go` for the directives.
 - **Encodings.** Every fixture runs with both position encodings.
 - **The host fixture.** `host.txtar` is a made-up host, a garden
-  planner. It has:
-  - about 20 records and dict shapes, with nested shapes, asymmetric
-    fields, required fields, non-identifier keys, cross-module loads
-    and docstrings;
-  - a predeclared environment with a context record, documented
-    built-ins and literal-typed parameters;
-  - two packages with a `@dep` label.
-- **Protocol tests** (`protocol_test.go`) cover diagnostics,
-  progress, watched files, multiple folders,
-  cancellation, the check command, and the rebuild command. For the
-  rebuild command, the test binary rewrites an interface file, and
-  the test checks that completion changes after the watched file is
-  touched.
+  planner (package `lsp/internal/gardenhost`, whose query also runs as
+  the command `garden-query`, which the tests build). Its query reads
+  `garden.yaml`. It has:
+  - shipped interface files with about 20 records and dict shapes,
+    with nested shapes, asymmetric fields, required fields,
+    non-identifier keys, cross-module loads and docstrings;
+  - a shipped predeclared environment with a context record,
+    documented built-ins and literal-typed parameters, which loads the
+    schema-backed `@values` of each package;
+  - two packages with a `@dep` label, each with its own values schema,
+    which uses the host's vendor keywords and their rewrites;
+  - a data-file schema.
+- **Protocol tests** (`protocol_test.go`, `host_test.go`,
+  `garden_test.go`) cover diagnostics, progress, watched files,
+  multiple folders, cancellation, the check command, and the host
+  query: an answer on open, no marker, a watched change leading to a
+  new answer and new diagnostics, failures kept and reported, files
+  outside every root (D0b), `starlark/dataSchemaFor`, and the garden
+  host both as a process and in process, through `lsp.Check` and the
+  server.
 - **Scale test.** `scale_test.go` covers 1,000 records.

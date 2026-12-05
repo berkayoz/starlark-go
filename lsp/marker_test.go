@@ -61,6 +61,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"go.starlark.net/lsp/internal/gardenhost"
 	"go.starlark.net/lsp/protocol"
 )
 
@@ -171,6 +172,9 @@ func runMarkers(t *testing.T, ar *archive, utf8 bool) {
 	copts := clientOptions{utf8: utf8}
 	if _, ok := contents["starlark-host.json"]; ok {
 		copts.host = fileHost
+	}
+	if _, ok := contents[gardenhost.Marker]; ok {
+		copts.host = gardenhost.Config()
 	}
 	c := newClient(t, root, copts)
 	r := &runner{t: t, c: c, root: root, contents: contents, utf8: utf8}

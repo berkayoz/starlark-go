@@ -1,32 +1,61 @@
-A made-up host: a garden planner. Its interface modules (host/v1)
-declare about 20 records and dict shapes, with nested shapes,
-asymmetric fields, required fields, non-identifier keys, cross-module
-loads, and docstrings. Its predeclared environment (env/app.stari)
-declares a context record, documented built-ins, and literal-typed
-parameters. The project has two packages, "//" (app) and "@dep" (dep).
+A made-up host: a garden planner (package lsp/internal/gardenhost),
+which answers the host query for the directory of garden.yaml. Its
+shipped interface modules (host/v1) declare about 20 records and dict
+shapes, with nested shapes, asymmetric fields, required fields,
+non-identifier keys, cross-module loads, and docstrings. Its shipped
+predeclared environment (env/app.stari) declares a context record,
+documented built-ins, and literal-typed parameters, and loads the
+schema-backed @values of the package whose file uses it. The project
+has two packages, "//" (app) and "@dep" (dep), each with its own
+values schema, which uses the host's vendor keywords.
 
--- starlark-host.json --
-{
-  "version": 1,
-  "packages": [
-    {
-      "name": "//",
-      "root": "app",
-      "labels": {"@dep": "dep", "@host": "host/v1", "@env": "env"},
-      "repoDefault": "dep.star",
-      "predeclared": [
-        {"files": "tests/**/*.star", "interface": "env/test.stari"},
-        {"files": "**/*.star", "interface": "env/app.stari"}
-      ],
-      "dialect": {"typeSyntax": true, "staticTypeCheck": true}
-    },
-    {
-      "name": "@dep",
-      "root": "dep",
-      "labels": {"@host": "host/v1"}
-    }
-  ]
-}
+-- garden.yaml --
+packages:
+  - name: //
+    root: app
+    deps: {dep: dep}
+    repoDefault: dep.star
+    values: values.schema.yaml
+  - name: "@dep"
+    root: dep
+    values: dep/values.schema.yaml
+-- values.schema.yaml --
+$schema: https://json-schema.org/draft/2020-12/schema
+description: The values of the garden plan.
+type: object
+required: [season]
+properties:
+  season:
+    description: The season of the plan.
+    enum: [spring, summer]
+  harvest:
+    description: The expected harvest.
+    type: object
+    x-garden-quantity: true
+  beds:
+    type: array
+    items:
+      type: object
+      properties:
+        name: {type: string, description: The name of the bed.}
+        width:
+          description: The width of the bed.
+          type: string
+          x-garden-int-or-string: true
+-- dep/values.schema.yaml --
+description: The values of the dependency.
+type: object
+properties:
+  factor:
+    type: integer
+    description: The factor of double.
+-- host/v1/bed.schema.yaml --
+title: Bed
+type: object
+required: [name]
+properties:
+  name: {type: string}
+  rows: {type: integer}
 -- host/v1/common.stari --
 """Common types of the garden API."""
 
@@ -305,11 +334,40 @@ struct = struct
 """The struct function."""
 
 def endpoint(e: struct[{"host": str}, ...]) -> struct[{"url": str}]: ...
+
+load("@values", _Values = "Values")
+
+values: _Va‸lues #@ hover: Values #@ def: values.schema.yaml:1:1
+"""The values of the package."""
 -- env/test.stari --
 """The predeclared names of test files."""
 
 def expect(cond: bool, msg: str = "") -> None:
     """Expect fails the test unless cond is true."""
+-- app/v1.star --
+s = values.sea‸son #@ hover: The season of the plan. #@ def: values.schema.yaml:6:3
+h = values.harv‸est #@ hover: (field) Values.harvest: Quantity #@ typedef: host/v1/common.stari:6:7
+w = values.beds[0].wid‸th #@ hover: (field) ValuesBeds.width: int | str | None
+values.harvest = {"amount": 1.0, "u‸nit": "kg"} #@ hover: QuantityDict
+v = values.‸ #@ complete: season, harvest, beds #@ anydiags: yes
+-- app/v2.star --
+f: Any = values‸.factor #@ diag: does not have field 'factor'
+-- dep/v.star --
+f = values.fac‸tor #@ hover: (field) Values.factor: int | None #@ hover: The factor of double. #@ def: dep/values.schema.yaml:4:3
+-- app/v3.star --
+load("‸") #@ complete: @values, @host//, @dep// #@ detail(@values): values.schema.yaml #@ anydiags: yes
+-- app/v4.star --
+load("@values", "‸") #@ complete: Values, ValuesDict, ValuesBeds #@ anydiags: yes
+-- app/v5.star --
+x = ValuesBe‸ #@ complete: ValuesBeds #@ import(ValuesBeds): load("@values", "ValuesBeds") #@ anydiags: yes
+-- app/v6.star --
+load("@values", "Values")
+
+def season(v: Values) -> str:
+    return v.season
+
+def bad(v: Values) -> int:
+    return ‸v.season #@ diag: may return 'Literal["spring", "summer"]'
 -- dep/dep.star --
 """Helpers shared by packages."""
 

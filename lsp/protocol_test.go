@@ -5,7 +5,7 @@
 package lsp
 
 // Protocol tests: diagnostics, progress, watched files,
-// workspace folders, cancellation, and the rebuild command.
+// workspace folders, cancellation, and the check command.
 
 import (
 	"context"
