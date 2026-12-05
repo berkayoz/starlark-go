@@ -886,10 +886,17 @@ func (c *completer) completeLabel(typed string) {
 		}
 	}
 	for _, name := range files {
-		if !strings.HasPrefix(name, ".") && isStarlark(name) && filepath.Join(dir, name) != c.a.name {
-			label := prefix + dirPart + name
-			c.add(label, protocol.CompletionItemKindModule, "", "", start, label, "0")
+		if strings.HasPrefix(name, ".") || !isStarlark(name) || filepath.Join(dir, name) == c.a.name {
+			continue
 		}
+		// x.star and x.stari are one module: a label naming x.star
+		// loads x.stari if it exists (see iface.Candidates). Offer
+		// only x.star, the label that also loads at run time.
+		if impl, ok := strings.CutSuffix(name, "i"); ok && strings.HasSuffix(name, iface.Ext) && slices.Contains(files, impl) {
+			continue
+		}
+		label := prefix + dirPart + name
+		c.add(label, protocol.CompletionItemKindModule, "", "", start, label, "0")
 	}
 }
 

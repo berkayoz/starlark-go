@@ -371,8 +371,12 @@ Trigger characters: `.` `"` `'` `/` `=` space `:` `-` `(` `@`.
   variants for lists and mappings, one segment at a time.
 - **Load labels.** The repositories (`//`, `@name//`, and `@name`
   alone if its `repoDefault` file exists), then the directories and
-  Starlark files under the typed directory.
-- **Load symbols.** The names the module exports, with their types.
+  Starlark files under the typed directory. `x.star` and `x.stari` are
+  one module (a label naming `x.star` loads `x.stari`), so when both
+  exist only `x.star` is offered; it is also the label that loads at
+  run time. An interface file with no `.star` beside it is offered.
+- **Load symbols.** The names the module exports, with their types,
+  also in an empty string (`load("//x.star", "‸")`).
 - **Auto-import.** Names exported by the modules reachable from the
   file's package (the files under its label directories) that the
   file hasn't loaded. They are matched by prefix, ignoring case, and
@@ -415,6 +419,12 @@ and the modules it depends on, in that order of preference. Other
 unions show at most 12 elements (`Literal["a", "b", … 288 more]`).
 The hover of an alias shows what it denotes, up to 50 elements.
 
+- **Assignment targets** `x = v` show the type of the assigned value
+  where the variable's type would be `Any`, as in code without
+  annotations, where the checker gives the target `Any` and only its
+  uses the type of the value. Pyright shows the narrowed type of an
+  assignment target the same way. A variable declared `x: Any = v`
+  shows `Any`. Go to type definition uses the same type.
 - **Field reads** show the read type (`(field) Probe.httpGet:
   HTTPGetAction | None`). When the assign type differs, the line
   "Accepts `‹assign type›` on assignment." follows.
@@ -461,8 +471,8 @@ and `,`; it retriggers on `=`.
 Go to type definition goes to the declaration of the expression's type.
 It unwraps `None` unions and collection element types, so the loop
 variable of `for c in d.spec.containers:` goes to `Container`. It works
-for keyword arguments, dict keys, attributes, variables and loop
-variables.
+for keyword arguments, dict keys, attributes, variables (including
+the target of an assignment, as for hover) and loop variables.
 
 ### References, document highlight and rename
 

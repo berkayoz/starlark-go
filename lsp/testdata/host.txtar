@@ -471,6 +471,32 @@ load("@host//garden.stari", "Volume")
 v = Volume()
 v.‸
 #@ anydiags: yes #@ complete: liters #@ complete!: __add__, __lt__, __neg__
+-- app/c25.star --
+load("@host//api.stari", "‸")
+#@ anydiags: yes #@ complete: Bed, Garden, make_garden
+load("@host//api.stari", '‸')
+#@ complete: Bed, Garden
+-- app/c26.star --
+load("@host//api.stari", "make_garden")
+‸g = make_garden("home")  #@ typedef: host/v1/garden.stari:10:7 #@ hover: g: Garden
+x = g.‸spec  #@ typedef: host/v1/garden.stari:34:7
+def f():
+    ‸h = make_garden("x")  #@ typedef: host/v1/garden.stari:10:7 #@ hover: h: Garden
+    return ‸h  #@ typedef: host/v1/garden.stari:10:7 #@ hover: h: Garden
+def g2():
+    ‸a, b = make_garden("a"), 1  #@ typedef: host/v1/garden.stari:10:7 #@ hover: a: Garden
+    return a, b
+def g3(x: str) -> None:
+    ‸y: Any = make_garden(x)  #@ hover: y: Any
+    print(y)
+-- app/lib/soil.star --
+def ph():
+    return 7
+-- app/lib/soil.stari --
+def ph() -> int: ...
+-- app/c27.star --
+load("//lib/‸
+#@ anydiags: yes #@ complete: //lib/soil.star, //lib/util.star, //lib/more.star #@ complete!: //lib/soil.stari
 -- app/c12.star --
 load("@host//api.stari", "Garden")
 g = Garden()

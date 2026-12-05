@@ -145,7 +145,7 @@ func (a *analysis) targetType(t *target) types.Type {
 				return typ
 			}
 		}
-		return a.typeOf(t.id)
+		return a.nameType(t.id, t.path)
 	case tField:
 		if f, ok := fieldOf(t.obj, t.name); ok {
 			if t.write && f.assign != nil {

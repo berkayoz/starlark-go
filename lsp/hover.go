@@ -252,12 +252,7 @@ func (a *analysis) describeName(md *markdown, id *syntax.Ident, path []syntax.No
 		return
 	}
 	dm, did := a.bindingDecl(id, true)
-	typ := a.typeOf(id)
-	if t := a.identType(id); typ == nil || t != nil && b.Scope != resolve.Local && b.Scope != resolve.Cell {
-		if t != nil {
-			typ = t
-		}
-	}
+	typ := a.nameType(id, path)
 	// Function declared by a def?
 	if dm != nil && did != nil {
 		if def := defOf(dm, did); def != nil && def.Name == did {

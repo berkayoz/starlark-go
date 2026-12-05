@@ -99,6 +99,71 @@ func (a *analysis) identType(id *syntax.Ident) types.Type {
 	return nil
 }
 
+// nameType returns the type of the value of an identifier: its
+// recorded type, or the type of its binding if it is not local. The
+// checker gives the target of an assignment in untyped code the type
+// Any, while its uses have the type of the assigned value; so, as
+// Pyright does, a target whose type would be Any has the type of the
+// value assigned to it, unless it is declared Any.
+func (a *analysis) nameType(id *syntax.Ident, path []syntax.Node) types.Type {
+	b := canonical(bindingOf(id))
+	typ := a.typeOf(id)
+	if t := a.identType(id); typ == nil || t != nil && b != nil && b.Scope != resolve.Local && b.Scope != resolve.Cell {
+		if t != nil {
+			typ = t
+		}
+	}
+	if typ == nil || typ == types.Any {
+		if rhs := assignedValue(path, id); rhs != nil {
+			if t := a.typeOf(rhs); t != nil {
+				typ = t
+			}
+		}
+	}
+	return typ
+}
+
+// assignedValue returns the value assigned to id by the innermost
+// assignment of the path, x = v or x, y = v, w (but not x: T = v or
+// x += v), or nil.
+func assignedValue(path []syntax.Node, id *syntax.Ident) syntax.Expr {
+	for i := len(path) - 1; i >= 0; i-- {
+		assign, ok := path[i].(*syntax.AssignStmt)
+		if !ok {
+			continue
+		}
+		if assign.Op != syntax.EQ || assign.Type != nil {
+			return nil
+		}
+		lhs, rhs := unparen(assign.LHS), unparen(assign.RHS)
+		if lhs == id {
+			return rhs
+		}
+		ls, rs := tupleElems(lhs), tupleElems(rhs)
+		if ls == nil || len(ls) != len(rs) {
+			return nil
+		}
+		for j, l := range ls {
+			if unparen(l) == id {
+				return rs[j]
+			}
+		}
+		return nil
+	}
+	return nil
+}
+
+// tupleElems returns the elements of a tuple or list expression, or nil.
+func tupleElems(e syntax.Expr) []syntax.Expr {
+	switch e := e.(type) {
+	case *syntax.TupleExpr:
+		return e.List
+	case *syntax.ListExpr:
+		return e.List
+	}
+	return nil
+}
+
 // expectedOf returns the type expected of an expression, or nil.
 func (a *analysis) expectedOf(e syntax.Expr) types.Type {
 	if a.info == nil || e == nil {

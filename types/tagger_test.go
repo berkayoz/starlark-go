@@ -751,6 +751,28 @@ func TestTaggerLoadStatement(t *testing.T) {
 	}
 }
 
+// The resolver reports an empty name in a load statement and leaves
+// it unbound; tagging the file anyway (as an editor does) must not
+// panic, and the other names are still typed.
+func TestTaggerLoadStatementEmptyName(t *testing.T) {
+	h := newTaggerHarness(t)
+	h.loader = func(string) (types.LoadableModule, error) {
+		return &loadableModule{types: map[string]types.Type{"typed": types.Int}}, nil
+	}
+	f, err := h.opts.Parse("test.star", "load('//x:x.bzl', 'typed', '')\n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resolve.File(f, h.module.isPredeclared, isUniversal); err == nil {
+		t.Fatal("resolve: no error for empty name")
+	}
+	table := types.Tag(f, h.module, h.loader)
+	load := f.Stmts[0].(*syntax.LoadStmt)
+	if got := identType(table, load.To[0]); got != types.Int {
+		t.Errorf("type of typed = %v, want int", got)
+	}
+}
+
 // Without a loader, load statements are permitted, and loaded symbols are untyped.
 func TestTaggerLoadStatementWithoutLoader(t *testing.T) {
 	h := newTaggerHarness(t)

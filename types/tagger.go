@@ -656,7 +656,9 @@ func (tg *tagger) params(params []syntax.Expr, annots []Type) {
 
 func (tg *tagger) load(load *syntax.LoadStmt) {
 	for _, id := range load.To {
-		tg.loadBindings[canonical(binding(id))] = true
+		if id.Binding != nil { // the resolver does not bind load("m", "")
+			tg.loadBindings[canonical(binding(id))] = true
+		}
 	}
 	if tg.loader == nil {
 		return // loaded symbols are untyped
@@ -673,6 +675,9 @@ func (tg *tagger) load(load *syntax.LoadStmt) {
 	}
 	for i, from := range load.From {
 		to := load.To[i]
+		if to.Binding == nil {
+			continue // an empty name, reported by the resolver
+		}
 		if !m.HasExport(from.Name) {
 			exports := slices.Sorted(slices.Values(m.Exports()))
 			hint := ""
