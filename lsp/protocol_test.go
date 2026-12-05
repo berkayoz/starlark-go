@@ -520,3 +520,73 @@ func TestCompletionEverywhere(t *testing.T) {
 		}
 	}
 }
+
+// TestLabelDirOutsideProject checks that interface and source files
+// in a directory outside the workspace, with no project file above
+// them, belong to the project that maps a label (or a package root)
+// to their directory: their "//" labels resolve against that
+// directory, and a package rooted there gives them its predeclared
+// environment. This holds both in the server and in the check command
+// without -project.
+func TestLabelDirOutsideProject(t *testing.T) {
+	dir := tempDir(t)
+	cache := tempDir(t) // outside the workspace; no project file above it
+	writeFiles(t, cache, []archiveFile{
+		{"std/env.stari", "class Ctx:\n    name: str\n"},
+		{"std/types.stari", "type Kind = Literal[\"a\", \"b\"]\n"},
+		{"std/names.star", "load(\"//types.stari\", \"Kind\")\n\ndef name(c: Ctx, k: Kind) -> str:\n    return c.name + k\n"},
+		{"lib/helper.stari", "load(\"//other.stari\", \"Other\")\n\ndef helper() -> Other: ...\n"},
+		{"lib/other.stari", "class Other:\n    x: int\n"},
+	})
+	writeFiles(t, dir, []archiveFile{
+		{"starlark-project.json", fmt.Sprintf(`{"version": 1, "packages": [
+			{"root": ".", "labels": {"@std": %q, "@lib": %q}},
+			{"name": "@std", "root": %q, "predeclared": [{"files": "**/*.star", "interface": %q}]}
+		]}`, filepath.Join(cache, "std"), filepath.Join(cache, "lib"), filepath.Join(cache, "std"), filepath.Join(cache, "std", "env.stari"))},
+		{"main.star", "load(\"@std//names\", \"name\")\nload(\"@lib//helper\", \"helper\")\n\nx: str = name\ny: int = helper().x\n"},
+	})
+
+	errs, err := Check([]string{dir}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range errs {
+		got = append(got, fmt.Sprintf("%s:%d: %s", filepath.Base(e.Pos.Filename()), e.Pos.Line, e.Msg))
+	}
+	// Only the deliberate error: no "undefined: Ctx", and //types.stari
+	// and //other.stari resolve in the cache directories.
+	want := []string{`main.star:4: cannot assign type '<def (c: Ctx, k: Literal["a", "b"]) -> str>' to 'x' of type 'str'`}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("check: got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// Checking the loaded file directly needs the project that maps
+	// it, which the check of main.star made known.
+	names := filepath.Join(cache, "std", "names.star")
+	sess := newSession()
+	snap := sess.snapshot()
+	if _, err := snap.Load(filepath.Join(dir, "main.star")); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := snap.Project(names); p.Path != filepath.Join(dir, "starlark-project.json") {
+		t.Errorf("project of %s = %q", names, p.Path)
+	}
+
+	// In the server, opening the file in the cache directory gives
+	// no diagnostics, once the workspace's project is known.
+	c := newClient(t, dir, clientOptions{})
+	main := filepath.Join(dir, "main.star")
+	c.open(main, "load(\"@std//names\", \"name\")\nload(\"@lib//helper\", \"helper\")\n\nx: str = name(None, \"a\")\n")
+	if diags := c.waitDiagnostics(main, 1); !strings.Contains(diags[0].Message, "want 'Ctx'") {
+		t.Errorf("main.star: got %q", diags[0].Message)
+	}
+	data, _ := os.ReadFile(names)
+	c.open(names, string(data)+"z: int = undefined_name\n")
+	if diags := c.waitDiagnostics(names, 1); !strings.Contains(diags[0].Message, "undefined: undefined_name") {
+		t.Errorf("names.star: got %q", diags[0].Message)
+	}
+	helper := filepath.Join(cache, "lib", "helper.stari")
+	data, _ = os.ReadFile(helper)
+	c.open(helper, string(data))
+	c.waitDiagnostics(helper, 0)
+}

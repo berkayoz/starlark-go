@@ -123,6 +123,18 @@ Packages are separate label namespaces.
   include a directory of host interface files mapped to `@host`. This
   lets such files load each other with `//` labels. (See
   [Unusual choices](#unusual-choices-and-why).)
+- **Files outside the project directory.** Such label directories
+  (and package roots) are often outside the project file's directory,
+  in a cache, with no project file above them. A file found there,
+  for which walking up finds no project file, belongs to a project the
+  server knows whose package root or label directory contains it: the
+  project of the file that loaded it, if any, or else the first of the
+  projects found so far (by walking up from other files and from the
+  workspace folders), in order of their file names. So a `.star`
+  module in a cache directory, loaded through `@std//names`, gets the
+  predeclared environment of the package rooted there, and its `//`
+  labels resolve against its directory. `starlark-lsp check` does the
+  same without `-project`.
 
 The fields of a package are:
 

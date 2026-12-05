@@ -28,6 +28,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -70,6 +71,9 @@ type lspSession struct {
 	// projects caches parsed project files by content hash.
 	projMu   sync.Mutex
 	projects map[[32]byte]*projectResult
+	// known holds the names of the project files found so far (see
+	// snapshot.labelProject).
+	known map[string]bool
 }
 
 // newSession returns a new session with an empty snapshot.
@@ -81,6 +85,7 @@ func newSession() *lspSession {
 		latest:   make(map[string]*iface.Module),
 		lastGood: make(map[string][]byte),
 		projects: make(map[[32]byte]*projectResult),
+		known:    make(map[string]bool),
 	}
 	s.cur = &snapshot{
 		session:  s,
@@ -323,6 +328,9 @@ type memo struct {
 	repairs  map[string]*loadOnce      // modules of repaired files (see repair.go)
 	projects map[string]*projectLookup // by directory
 	loader   *iface.Loader
+	// loadedBy maps a file name, without its extension, to the name
+	// of the project file of a file that loaded it.
+	loadedBy map[string]string
 }
 
 type loadOnce struct {
@@ -343,6 +351,7 @@ func newMemo() *memo {
 		loads:    make(map[string]*loadOnce),
 		repairs:  make(map[string]*loadOnce),
 		projects: make(map[string]*projectLookup),
+		loadedBy: make(map[string]string),
 	}
 }
 
@@ -430,8 +439,89 @@ func (s *snapshot) exists(name string) bool {
 // found by walking up from its directory, or the default project of
 // its directory if there is none. If the project file is invalid, it
 // returns the default project and the error.
+//
+// A file with no project file above it that lies in a package root
+// or label directory of a known project (such as generated interface
+// files in a cache directory) belongs to that project; see
+// [snapshot.labelProject].
 func (s *snapshot) Project(name string) (*project.File, error) {
-	return s.projectOfDir(filepath.Dir(name))
+	f, err := s.projectOfDir(filepath.Dir(name))
+	if f.Path == "" && err == nil {
+		if p := s.labelProject(name); p != nil {
+			return p, nil
+		}
+	}
+	return f, err
+}
+
+// labelProject returns the project of a file that has no project
+// file above it, but that lies in a directory of a package of a
+// project the session knows: a package root or a label directory
+// (see [project.File.PackageOf]). It prefers the project of a file
+// that loaded it, then the known projects in order of their names. It
+// returns nil if no project applies.
+//
+// The known projects are those found by walking up from some file or
+// workspace folder, in this snapshot or an earlier one (read again
+// through this snapshot).
+func (s *snapshot) labelProject(name string) *project.File {
+	try := func(path string) *project.File {
+		f, err := s.projectOfDir(filepath.Dir(path))
+		if err == nil && f.Path == path && f.PackageOf(name) != nil {
+			return f
+		}
+		return nil
+	}
+	s.memo.mu.Lock()
+	hint := s.memo.loadedBy[trimStarlarkExt(name)]
+	s.memo.mu.Unlock()
+	if hint != "" {
+		if f := try(hint); f != nil {
+			return f
+		}
+	}
+	for _, folder := range s.folders {
+		s.projectOfDir(folder) // (notes the folder's project, if any)
+	}
+	s.session.projMu.Lock()
+	known := slices.Sorted(maps.Keys(s.session.known))
+	s.session.projMu.Unlock()
+	for _, path := range known {
+		if path == hint {
+			continue
+		}
+		if f := try(path); f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
+// noteLoadedBy records that the file from loads the file name (a
+// resolved label, perhaps without an extension), so that the project
+// of from applies to name if name has none of its own (see
+// [snapshot.labelProject]).
+func (s *snapshot) noteLoadedBy(from, name string) {
+	proj, _ := s.Project(from)
+	if proj.Path == "" {
+		return
+	}
+	key := trimStarlarkExt(name)
+	s.memo.mu.Lock()
+	if _, ok := s.memo.loadedBy[key]; !ok {
+		s.memo.loadedBy[key] = proj.Path
+	}
+	s.memo.mu.Unlock()
+}
+
+// trimStarlarkExt returns name without a .star or .stari extension.
+func trimStarlarkExt(name string) string {
+	for _, ext := range []string{iface.Ext, ".star"} {
+		if strings.HasSuffix(name, ext) {
+			return strings.TrimSuffix(name, ext)
+		}
+	}
+	return name
 }
 
 func (s *snapshot) projectOfDir(dir string) (*project.File, error) {
@@ -452,6 +542,11 @@ func (s *snapshot) projectOfDir(dir string) (*project.File, error) {
 			if data, err := s.ReadFile(p); err == nil {
 				l.path = p
 				l.file, l.err = s.session.parseProject(p, data)
+				if l.err == nil {
+					s.session.projMu.Lock()
+					s.session.known[p] = true
+					s.session.projMu.Unlock()
+				}
 				break
 			}
 			parent := filepath.Dir(d)
@@ -500,7 +595,11 @@ func (s *snapshot) Loader() *iface.Loader {
 		s.memo.loader = &iface.Loader{
 			Resolve: func(from, module string) (string, error) {
 				_, pkg := s.Package(from)
-				return pkg.Resolve(from, module)
+				name, err := pkg.Resolve(from, module)
+				if err == nil {
+					s.noteLoadedBy(from, name)
+				}
+				return name, err
 			},
 			ReadFile: s.ReadFile,
 			Env:      s.env,
