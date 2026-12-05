@@ -55,6 +55,10 @@ type checker struct {
 
 	// variables whose types are partial (see partial.go)
 	partials map[*resolve.Binding]*partialVar
+
+	// info, if non-nil, records the types of expressions, and the
+	// checker treats all code as typed, quietly (see Infer).
+	info *Info
 }
 
 type funcState struct {
@@ -115,7 +119,7 @@ func InferType(expr syntax.Expr, table *Table, module Module) (Type, error) {
 // syntax (or we are inferring the type of a lone expression).
 // If false, the current node must not be type-checked.
 func (c *checker) usesTypeSyntax() bool {
-	return len(c.funcs) == 0 || c.table.UsesTypeSyntax(c.funcs[len(c.funcs)-1].fn)
+	return c.info != nil || len(c.funcs) == 0 || c.table.UsesTypeSyntax(c.funcs[len(c.funcs)-1].fn)
 }
 
 // checks reports whether the current node must be checked: it is in
@@ -163,7 +167,7 @@ func (c *checker) typeOf(id *syntax.Ident) Type {
 // infer infers the type of an expression from a bottom-up traversal,
 // using the types of identifiers' bindings recorded by the tagger.
 // It must not be called on type expressions.
-func (c *checker) infer(e syntax.Expr) Type {
+func (c *checker) inferExpr(e syntax.Expr) Type {
 	switch e := e.(type) {
 	case *syntax.ParenExpr:
 		return c.infer(e.X)
@@ -727,6 +731,10 @@ type callArgs struct {
 	numPositional int
 	varargs       syntax.Expr // operand of *args, or nil
 	kwargs        syntax.Expr // operand of **kwargs, or nil
+
+	// misplaced holds the positional arguments that follow a named
+	// argument, an error reported by the resolver.
+	misplaced []syntax.Expr
 }
 
 func classifyArgs(call *syntax.CallExpr) callArgs {
@@ -743,6 +751,10 @@ func classifyArgs(call *syntax.CallExpr) callArgs {
 			}
 		}
 		if binary, ok := arg.(*syntax.BinaryExpr); !ok || binary.Op != syntax.EQ {
+			if len(res.args) > res.numPositional {
+				res.misplaced = append(res.misplaced, arg)
+				continue
+			}
 			res.numPositional++
 		}
 		res.args = append(res.args, arg)
@@ -765,6 +777,9 @@ func argName(arg syntax.Expr) string {
 
 func (c *checker) inferCall(call *syntax.CallExpr) Type {
 	ca := classifyArgs(call)
+	for _, arg := range ca.misplaced {
+		c.quietly(func() { c.infer(arg) })
+	}
 
 	// Check the shape of the call's *args and **kwargs.
 	// (This check is independent of the callee type.)
@@ -1455,7 +1470,7 @@ func (c *checker) def(def *syntax.DefStmt) {
 	state := newFuncState(fn)
 	c.funcs = append(c.funcs, state)
 	var callable *GeneralCallable
-	if c.table.UsesTypeSyntax(fn) {
+	if c.info != nil || c.table.UsesTypeSyntax(fn) {
 		callable = c.table.FuncType(fn)
 		// Check default values. Parameter indices of the def and the
 		// callable differ: def f(a: T, *, b: U) has 3 parameters but

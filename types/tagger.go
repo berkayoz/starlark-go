@@ -179,6 +179,9 @@ func (tg *tagger) resolveConstructor(id *syntax.Ident) Constructor {
 	b := binding(id)
 	cb := canonical(b)
 	switch cb.Scope {
+	case resolve.Undefined:
+		// The resolver has reported the error.
+		return nil
 	case resolve.Universal, resolve.Predeclared:
 		// handled below
 	case resolve.Global:
@@ -376,8 +379,11 @@ func (tg *tagger) funcType(def *syntax.DefStmt, fn *resolve.Function) (*GeneralC
 		switch param := param.(type) {
 		case *syntax.UnaryExpr:
 			if param.Op == syntax.SLASH {
-				// (interface files only)
-				numPosOnly = len(names)
+				// (interface files only; the resolver reports a
+				// misplaced or repeated '/', so ignore one here)
+				if starParam == nil && kwargs == nil && numPosOnly == 0 {
+					numPosOnly = len(names)
+				}
 				continue
 			}
 			if param.Op == syntax.STAR {

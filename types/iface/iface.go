@@ -185,21 +185,31 @@ func (e *Env) Context() types.Context { return starlark.TypeContext() }
 // by the file's load statements.
 //
 // It returns the file's type table (nil if the options do not resolve
-// types, or there were resolve errors) and its errors, an [ErrorList]
-// or nil. For an interface file, Check determines the types of its
-// declarations but does not check anything else, since there is
-// nothing to execute.
+// types) and its errors, an [ErrorList] or nil: resolve errors, then
+// type errors. Resolve errors do not prevent the determination of
+// types (an undefined name has an unknown type), so that tools can
+// work on files that are being edited. For an interface file, Check
+// determines the types of its declarations but does not check
+// anything else, since there is nothing to execute.
 //
 // Resolving a file mutates it; do not call Check twice on the same
 // file.
 func Check(f *syntax.File, env *Env, loader types.Loader) (*types.Table, error) {
+	table, errs, _ := check(f, env, loader)
+	if len(errs) > 0 {
+		return table, ErrorList(errs)
+	}
+	return table, nil
+}
+
+// check is like Check, but also reports whether there were resolve errors.
+func check(f *syntax.File, env *Env, loader types.Loader) (*types.Table, []Error, bool) {
 	opts := f.Options
 	isUniversal := func(name string) bool { return IsUniversal(opts, name) }
-	if err := resolve.File(f, env.IsPredeclared, isUniversal); err != nil {
-		return nil, ErrorList(appendErrors(nil, err, syntax.Position{}))
-	}
+	rerr := resolve.File(f, env.IsPredeclared, isUniversal)
+	errs := appendErrors(nil, rerr, syntax.Position{})
 	if !opts.ResolveTypes() {
-		return nil, nil
+		return nil, errs, rerr != nil
 	}
 	if env == nil {
 		env = NewEnv(nil)
@@ -208,10 +218,10 @@ func Check(f *syntax.File, env *Env, loader types.Loader) (*types.Table, error) 
 	if opts.StaticTypeCheck && !opts.InterfaceFile {
 		types.Check(f, table, env)
 	}
-	if errs := table.Errors(); len(errs) > 0 {
-		return table, ErrorList(appendErrors(nil, errs, syntax.Position{}))
+	if terrs := table.Errors(); len(terrs) > 0 {
+		errs = appendErrors(errs, terrs, syntax.Position{})
 	}
-	return table, nil
+	return table, errs, rerr != nil
 }
 
 // A Module is the static view of a loaded file, an interface file or
@@ -232,9 +242,10 @@ type Module struct {
 	Loads []*LoadResult // the results of the load statements, in order
 	Doc   string        // the module docstring
 
-	errors  []Error
-	globals map[string]*resolve.Binding
-	docs    map[string]string
+	errors     []Error
+	unresolved bool // the file has resolve errors
+	globals    map[string]*resolve.Binding
+	docs       map[string]string
 }
 
 // A LoadResult is the result of a load statement of a module.

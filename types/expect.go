@@ -36,7 +36,7 @@ import (
 )
 
 // check infers the type of e, given the type expected of it (or nil).
-func (c *checker) check(e syntax.Expr, want Type) Type {
+func (c *checker) checkExpr(e syntax.Expr, want Type) Type {
 	if want == nil || want == Any {
 		return c.infer(e)
 	}

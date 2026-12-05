@@ -204,7 +204,7 @@ func (l *Loader) loadModule(from, module string, stack *loadStack) *LoadResult {
 	}
 	m := l.loadContent(name, content, stack)
 	res.Module = m
-	if m.File == nil || m.Table == nil && m.File.Options.ResolveTypes() || l.Strict && len(m.errors) > 0 {
+	if m.File == nil || m.unresolved || l.Strict && len(m.errors) > 0 {
 		res.Err = fmt.Errorf("cannot load %s: %v", module, m.Err())
 	}
 	// A module in a cycle is incomplete.
@@ -310,9 +310,9 @@ func (l *Loader) loadContent(name string, content []byte, stack *loadStack) *Mod
 		}
 		return res.Module, nil
 	}
-	table, err := Check(f, env, loader)
-	errs = appendErrors(errs, err, syntax.MakePosition(&name, 1, 1))
-	if table == nil && err == nil {
+	table, checkErrs, unresolved := check(f, env, loader)
+	errs = append(errs, checkErrs...)
+	if table == nil && !unresolved {
 		// Types are not resolved, so the loader was not called:
 		// report load errors here.
 		for _, res := range results {
@@ -322,7 +322,7 @@ func (l *Loader) loadContent(name string, content []byte, stack *loadStack) *Mod
 		}
 	}
 	m := newModule(name, f, table, env)
-	m.Key, m.Loads, m.errors = key, results, errs
+	m.Key, m.Loads, m.errors, m.unresolved = key, results, errs, unresolved
 	return cache.put(key, m)
 }
 
