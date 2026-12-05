@@ -210,6 +210,31 @@ and pyright and mypy honour both; interface files use that form (see
 below). The record's dict-shape companion should then have extra items
 too (see Dict shapes).
 
+A record may declare *operators*, for host values with arithmetic and
+ordering, such as an amount with a unit
+(`Record.AddOperator(op, other, result, reflected)` and
+`Record.AddUnaryOperator(op, result)`; `Record.Operators` lists them as
+`types.RecordOperator` values). A binary operator says that `x op y`,
+for `x` the record and `y` of type `other` (or the reverse, if
+reflected), has type `result`:
+
+- arithmetic: `+`, `-`, `*`, `/`, `//` and `%`;
+- ordering: `<`, `<=`, `>` and `>=`, which make the record comparable
+  (`HasComparable`, which does not distinguish the four operators or
+  the sides) with values of the other type;
+- unary: `-` and `+` (through the new optional interface
+  `types.HasUnary`, which other application types may implement too).
+
+Several operators of the same kind are tried in order, like
+overloads. An undeclared operator is the usual error ("operator '+'
+cannot be applied to types 'Quantity' and 'int'"); equality is always
+permitted. Starlark has no operator overloading at run time: operators
+only declare what the host's Go type already does (through
+`starlark.HasBinary` and the like), as `.pyi` files declare C
+extension types. They are not fields, and are inherited from record
+supertypes. This follows Python's operator methods (see Interface
+files).
+
 The class value may also have members of its own, *class fields*,
 such as a static method that returns the constructor of a nested
 type: `Endpoint = Garden.type("spec.beds[]")`. A call of a class field
@@ -433,6 +458,28 @@ class Probe(Mapping[str, Any]):
 
       def __getattr__(self, name: str) -> Any: ...
       def __setattr__(self, name: str, value: Any) -> None: ...
+  ```
+- An operator method declares an operator (see Records above), as in
+  Python stubs: `__add__`, `__sub__`, `__mul__`, `__truediv__`,
+  `__floordiv__` and `__mod__`, the reflected `__radd__`, `__rsub__`,
+  `__rmul__`, `__rtruediv__`, `__rfloordiv__` and `__rmod__`, and the
+  ordering methods `__lt__`, `__le__`, `__gt__` and `__ge__`, each
+  `(self, other: T) -> R`, whose parameter type selects the other
+  operand; and the unary `__neg__` and `__pos__`, `(self) -> R`.
+  Several declarations of one method, with `@overload`, declare it for
+  several operand types. `__eq__` and `__ne__` are errors, since
+  equality is always permitted. Operator methods are not fields.
+
+  ```python
+  class Quantity:
+      def __add__(self, other: Quantity) -> Quantity: ...
+      @overload
+      def __mul__(self, other: int | float) -> Quantity: ...
+      @overload
+      def __mul__(self, other: Quantity) -> float: ...
+      def __rmul__(self, other: int | float) -> Quantity: ...
+      def __lt__(self, other: Quantity) -> bool: ...
+      def __neg__(self) -> Quantity: ...
   ```
 - Any other `def` is a method, documented by its docstring. Its first
   parameter, `self`, has no annotation.

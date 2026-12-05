@@ -381,6 +381,28 @@ func (w *writer) record(name string, r *types.Record, doc string) {
 		}
 		members = append(members, buf.String())
 	}
+	// Operators, as operator methods; several of the same method are
+	// overloads.
+	if ops := r.OwnOperators(); len(ops) > 0 {
+		count := make(map[string]int)
+		for _, o := range ops {
+			count[o.Method()]++
+		}
+		var buf bytes.Buffer
+		for _, o := range ops {
+			m := o.Method()
+			path := name + "." + m
+			if count[m] > 1 {
+				buf.WriteString("    @overload\n")
+			}
+			if o.Unary() {
+				fmt.Fprintf(&buf, "    def %s(self) -> %s: ...\n", m, w.typeExpr(path, o.Result, false))
+			} else {
+				fmt.Fprintf(&buf, "    def %s(self, other: %s) -> %s: ...\n", m, w.typeExpr(path, o.Other, false), w.typeExpr(path, o.Result, false))
+			}
+		}
+		members = append(members, buf.String())
+	}
 	// Members of the class value: static methods.
 	for _, f := range r.OwnClassFields() {
 		path := name + "." + f.Name

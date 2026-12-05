@@ -65,7 +65,7 @@ func TestHostInterface(t *testing.T) {
 	if got, want := m.Doc, "The API of a made-up host: widgets, and their probes."; got != want {
 		t.Errorf("module doc = %q, want %q", got, want)
 	}
-	if got, want := fmt.Sprint(m.Exports()), "[DEFAULT_PORT HTTPGetAction HTTPGetActionDict Item ItemName Node Probe ProbeDict ProbeKind Quantity Weird Widget WidgetSpec make_probe]"; got != want {
+	if got, want := fmt.Sprint(m.Exports()), "[Amount DEFAULT_PORT HTTPGetAction HTTPGetActionDict Item ItemName Node Probe ProbeDict ProbeKind Quantity Weird Widget WidgetSpec make_probe]"; got != want {
 		t.Errorf("exports = %s, want %s", got, want)
 	}
 
@@ -149,6 +149,19 @@ func TestHostInterface(t *testing.T) {
 		t.Errorf("Widget.named declared at %v", got)
 	}
 
+	// Operators are not fields.
+	amount := types.Nullary(m.ExportConstructor("Amount")).(*types.Record)
+	var ops []string
+	for _, o := range amount.Operators() {
+		ops = append(ops, fmt.Sprintf("%s(%v)->%v", o.Method(), o.Other, o.Result))
+	}
+	if got, want := strings.Join(ops, " "), "__add__(Amount)->Amount __sub__(Amount)->Amount __mul__(float | int)->Amount __mul__(Amount)->float __rmul__(float | int)->Amount __truediv__(float | int)->Amount __lt__(Amount)->bool __neg__(<nil>)->Amount"; got != want {
+		t.Errorf("Amount operators:\ngot  %s\nwant %s", got, want)
+	}
+	if got := fmt.Sprint(amount.FieldNames()); got != "[unit]" {
+		t.Errorf("Amount fields = %s", got)
+	}
+
 	// An explicit constructor.
 	item := types.Nullary(m.ExportConstructor("Item")).(*types.Record)
 	if got, want := types.Signature(item.ConstructorType()), "(name: str, *, color: [str]) -> Item"; got != want {
@@ -224,6 +237,7 @@ func TestHostCheck(t *testing.T) {
 		`testdata/host/bad.star:13:14: 'Widget.named()' got unexpected keyword argument: cls`,
 		`testdata/host/bad.star:15:10: in call to 'describe()', parameter 's' got value of type 'struct[{"name": int}]', want 'struct[{"name": str}, ...]'`,
 		`testdata/host/bad.star:16:1: cannot assign type 'struct[{"text": str}]' to 't' of type 'struct[{"text": int}]'`,
+		`testdata/host/bad.star:17:14: operator '+' cannot be applied to types 'Amount' and 'int'`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("errors:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

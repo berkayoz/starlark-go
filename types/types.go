@@ -161,6 +161,15 @@ type (
 		Binary(op syntax.Token, that Type, thisLeft bool) Type
 	}
 
+	// HasUnary is implemented by application-defined types that
+	// support the unary operators - and + (syntax.MINUS and
+	// syntax.PLUS). Unary returns the type of op x, for x of this
+	// type, or nil if the operator is not supported.
+	HasUnary interface {
+		Type
+		Unary(op syntax.Token) Type
+	}
+
 	// HasComparable is implemented by types whose values may be
 	// ordered (<, <=, >, >=) relative to values of other types.
 	// Two types are incomparable iff neither reports true.

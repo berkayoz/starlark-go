@@ -283,6 +283,9 @@ func (c *checker) inferExpr(e syntax.Expr) Type {
 			// Unary operators other than not preserve the operand type.
 			return x
 		}
+		if res := unaryOp(e.Op, x); res != nil {
+			return res
+		}
 		c.errorf(e.OpPos, "operator '%s' cannot be applied to type '%s'", e.Op, x)
 		return Any
 
@@ -900,6 +903,24 @@ func (c *checker) inferCall(call *syntax.CallExpr) Type {
 			continue
 		}
 		results = append(results, callable.ResultType())
+	}
+	return Union(results...)
+}
+
+// unaryOp returns the type of op x for an application-defined type,
+// or a union of them, that implements [HasUnary], or nil.
+func unaryOp(op syntax.Token, x Type) Type {
+	var results []Type
+	for _, xe := range Unfold(x) {
+		h, ok := xe.(HasUnary)
+		if !ok {
+			return nil
+		}
+		res := h.Unary(op)
+		if res == nil {
+			return nil
+		}
+		results = append(results, res)
 	}
 	return Union(results...)
 }

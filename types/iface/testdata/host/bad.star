@@ -1,4 +1,4 @@
-load("//api", "ProbeDict", "make_probe", "Prob")
+load("//api", "ProbeDict", "make_probe", "Prob", "Amount")
 
 def check(p: Probe) -> str:
     p.httpGet = {"pth": "/healthz"}
@@ -14,3 +14,4 @@ Widget.named(cls = "w")
 s = struct(name = 1)
 describe(s)
 t: struct[{"text": int}] = describe(struct(name = "a"))
+x = Amount() + 1

@@ -120,7 +120,7 @@ load("//cycle1.stari", "x") ### `cannot load //cycle1.stari: cycle in load graph
 ---
 class C:
     @overload
-    def m(self) -> int: ... ### `@overload is permitted only on __getitem__ and __setitem__`
+    def m(self) -> int: ... ### `@overload is permitted only on __getitem__, __setitem__, and operator methods`
 ---
 class C:
     @overload
@@ -203,3 +203,15 @@ class R:
     x: int
     def __getattr__(self, name: str) -> Any: ...
     def __setattr__(self, name: str, value: int | str) -> None: ...
+---
+class Q:
+    def __add__(self) -> Q: ... ### `operator method __add__ must have the parameters \(self, other: T\)`
+---
+class Q:
+    def __neg__(self, other: int) -> Q: ... ### `operator method __neg__ must have the parameters \(self\)`
+---
+class Q:
+    def __add__(self, other: Q): ... ### `operator method __add__ must declare its result type`
+---
+class Q:
+    def __eq__(self, other: Q) -> bool: ... ### `__eq__ may not be declared: equality is always permitted`

@@ -7,6 +7,7 @@ package types
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode"
@@ -98,6 +99,7 @@ type Record struct {
 	// extraRead and extraAssign are the read and assignment types
 	// of the fields not declared (see SetExtraFields), or nil.
 	extraRead, extraAssign Type
+	ops                    []RecordOperator // own operators
 	shape                  *DictShape
 
 	class  *ClassType
@@ -120,6 +122,8 @@ type recordDerived struct {
 	classNames  []string // names of the class fields that are identifiers
 
 	extraRead, extraAssign Type // (inherited, if not declared)
+
+	ops []RecordOperator // own operators, then inherited ones
 }
 
 var (
@@ -139,6 +143,9 @@ var (
 	_ HasFieldPositions = (*Record)(nil)
 	_ HasDictShape      = (*Record)(nil)
 	_ Constructor       = (*Record)(nil)
+	_ HasBinary         = (*Record)(nil)
+	_ HasComparable     = (*Record)(nil)
+	_ HasUnary          = (*Record)(nil)
 )
 
 // HasReadOnlyFields is implemented by types some of whose fields (or
@@ -265,6 +272,170 @@ func (r *Record) OwnExtraFields() (read, assign Type) { r.derived(); return r.ex
 // record supertype (depth-first) that has them.
 func (r *Record) extra() (read, assign Type) { d := r.derived(); return d.extraRead, d.extraAssign }
 
+// A RecordOperator describes an operator of a [Record] (see
+// [Record.AddOperator] and [Record.AddUnaryOperator]).
+type RecordOperator struct {
+	// Op is the operator: syntax.PLUS, MINUS, STAR, SLASH,
+	// SLASHSLASH, or PERCENT for arithmetic; LT, LE, GT, or GE for
+	// ordering; or, for a unary operator, MINUS or PLUS.
+	Op syntax.Token
+	// Other is the type of the other operand of a binary operator,
+	// or nil for a unary operator.
+	Other Type
+	// Result is the type of the result.
+	Result Type
+	// Reflected reports whether the record is the right operand of a
+	// binary arithmetic operator, as for Python's __radd__.
+	Reflected bool
+}
+
+// Unary reports whether the operator is unary.
+func (o RecordOperator) Unary() bool { return o.Other == nil }
+
+// Method returns the name of the Python operator method that declares
+// the operator in an interface file, such as "__add__" or "__radd__".
+func (o RecordOperator) Method() string {
+	if o.Unary() {
+		return unaryMethods[o.Op]
+	}
+	name := binaryMethods[o.Op]
+	if o.Reflected {
+		return "__r" + strings.TrimPrefix(name, "__")
+	}
+	return name
+}
+
+var (
+	binaryMethods = map[syntax.Token]string{
+		syntax.PLUS:       "__add__",
+		syntax.MINUS:      "__sub__",
+		syntax.STAR:       "__mul__",
+		syntax.SLASH:      "__truediv__",
+		syntax.SLASHSLASH: "__floordiv__",
+		syntax.PERCENT:    "__mod__",
+		syntax.LT:         "__lt__",
+		syntax.LE:         "__le__",
+		syntax.GT:         "__gt__",
+		syntax.GE:         "__ge__",
+	}
+	unaryMethods = map[syntax.Token]string{
+		syntax.MINUS: "__neg__",
+		syntax.PLUS:  "__pos__",
+	}
+	// The ordering operators have no reflected forms: as in Python,
+	// the reflection of a < b is b > a.
+	comparisons = map[syntax.Token]bool{syntax.LT: true, syntax.LE: true, syntax.GT: true, syntax.GE: true}
+)
+
+// OperatorMethod returns the operator declared by the Python operator
+// method of the specified name, such as "__add__", "__radd__", "__lt__"
+// or "__neg__", and whether the name is that of such a method. For a
+// unary operator, the Other field of the result is nil, and for a
+// binary operator, it is Any. (__eq__ and __ne__ are not operator
+// methods: equality is always permitted.)
+func OperatorMethod(name string) (RecordOperator, bool) {
+	for op, m := range unaryMethods {
+		if m == name {
+			return RecordOperator{Op: op}, true
+		}
+	}
+	for op, m := range binaryMethods {
+		if m == name {
+			return RecordOperator{Op: op, Other: Any}, true
+		}
+		if !comparisons[op] && "__r"+strings.TrimPrefix(m, "__") == name {
+			return RecordOperator{Op: op, Other: Any, Reflected: true}, true
+		}
+	}
+	return RecordOperator{}, false
+}
+
+// AddOperator adds a binary operator to the record, as an operator
+// method such as __add__ declares it in a Python stub: x op y, where
+// x is the record (or y, if reflected) and the other operand has type
+// other, has type result. Starlark has no operator overloading;
+// operators declare what the application's values (for example, an
+// amount with a unit) already do, as .pyi files declare C extension
+// types.
+//
+// The operator is syntax.PLUS, MINUS, STAR, SLASH, SLASHSLASH, or
+// PERCENT (the methods __add__, __sub__, __mul__, __truediv__,
+// __floordiv__, and __mod__, and when reflected, __radd__ and so on),
+// or an ordering operator, syntax.LT, LE, GT, or GE (__lt__, __le__,
+// __gt__, and __ge__; result should be bool), which may not be
+// reflected (as in Python, the reflection of a < b is b > a, and
+// [HasComparable] does not distinguish the sides). Several operators of
+// the same kind with different operand types are tried in order, like
+// overloads. Equality is always permitted and is not declared.
+//
+// A record with operators implements [HasBinary] and [HasComparable].
+// Operators are not fields, and are inherited from record supertypes.
+// AddOperator panics if op is not one of the above, or other or
+// result is nil.
+func (r *Record) AddOperator(op syntax.Token, other, result Type, reflected bool) *Record {
+	r.checkMutable()
+	if _, ok := binaryMethods[op]; !ok || other == nil || result == nil || reflected && comparisons[op] {
+		panic(fmt.Sprintf("record %s: invalid operator %s", r.name, op))
+	}
+	r.ops = append(r.ops, RecordOperator{Op: op, Other: other, Result: result, Reflected: reflected})
+	return r
+}
+
+// AddUnaryOperator adds a unary operator, syntax.MINUS (__neg__) or
+// syntax.PLUS (__pos__), to the record: op x has type result. It
+// panics if op is not one of those, or result is nil.
+func (r *Record) AddUnaryOperator(op syntax.Token, result Type) *Record {
+	r.checkMutable()
+	if _, ok := unaryMethods[op]; !ok || result == nil {
+		panic(fmt.Sprintf("record %s: invalid unary operator %s", r.name, op))
+	}
+	r.ops = append(r.ops, RecordOperator{Op: op, Result: result})
+	return r
+}
+
+// Operators returns the operators of the record, its own then those
+// inherited, in order. The caller must not modify the result.
+func (r *Record) Operators() []RecordOperator { return r.derived().ops }
+
+// OwnOperators returns the operators declared by the record itself.
+// The caller must not modify the result.
+func (r *Record) OwnOperators() []RecordOperator { r.derived(); return r.ops }
+
+// Binary implements [HasBinary] for the record's operators: the
+// result of the first operator of the record's side whose other
+// operand type accepts that.
+func (r *Record) Binary(op syntax.Token, that Type, thisLeft bool) Type {
+	for _, o := range r.derived().ops {
+		if o.Op == op && !o.Unary() && o.Reflected == !thisLeft && AssignableFrom(o.Other, that, nil) {
+			return o.Result
+		}
+	}
+	return nil
+}
+
+// ComparableWith implements [HasComparable]: the record may be ordered
+// relative to values of the other operand type of one of its ordering
+// operators. (HasComparable does not distinguish the operators, nor
+// the sides.)
+func (r *Record) ComparableWith(that Type, ctx Context) bool {
+	for _, o := range r.derived().ops {
+		if comparisons[o.Op] && AssignableFrom(o.Other, that, ctx) {
+			return true
+		}
+	}
+	return false
+}
+
+// Unary implements [HasUnary] for the record's unary operators.
+func (r *Record) Unary(op syntax.Token) Type {
+	for _, o := range r.derived().ops {
+		if o.Op == op && o.Unary() {
+			return o.Result
+		}
+	}
+	return nil
+}
+
 // hasOwn reports whether the record declares a field or class field
 // of the specified name.
 func (r *Record) hasOwn(name string) bool {
@@ -326,6 +497,7 @@ func (r *Record) derived() *recordDerived {
 					d.classFields = append(d.classFields, f)
 				}
 			}
+			d.ops = append(d.ops, rec.ops...)
 			if d.extraRead == nil && rec.extraRead != nil {
 				d.extraRead, d.extraAssign = rec.extraRead, rec.extraAssign
 			}

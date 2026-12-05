@@ -11,6 +11,7 @@ package types_test
 import (
 	"fmt"
 
+	"go.starlark.net/syntax"
 	"go.starlark.net/types"
 )
 
@@ -64,6 +65,10 @@ var (
 	// IntsReqDict, a required one.
 	intsSubDictT = types.NewDictShape("IntsSubDict")
 	intsReqDictT = types.NewDictShape("IntsReqDict")
+
+	// Quantity is an amount with a unit, with arithmetic and
+	// ordering operators.
+	quantityT = types.NewRecord("Quantity")
 
 	// ProbeKind is a small union of literals; Color a large one.
 	probeKindT = types.Literals("http", "tcp", "exec")
@@ -150,6 +155,18 @@ func init() {
 	closedDictT.SetExtraItems(types.Never)
 	intsSubDictT.AddKey(types.ShapeKey{Name: "count", Type: types.Int}).SetExtraItems(types.Int)
 	intsReqDictT.AddKey(types.ShapeKey{Name: "count", Type: types.Int, Required: true})
+
+	num := types.Union(types.Int, types.Float)
+	quantityT.AddField(types.RecordField{Name: "amount", Type: types.Float}).
+		AddOperator(syntax.PLUS, quantityT, quantityT, false).
+		AddOperator(syntax.MINUS, quantityT, quantityT, false).
+		AddOperator(syntax.STAR, num, quantityT, false).
+		AddOperator(syntax.STAR, num, quantityT, true).
+		AddOperator(syntax.SLASH, num, quantityT, false).
+		AddOperator(syntax.SLASH, quantityT, types.Float, false).
+		AddOperator(syntax.LT, quantityT, types.Bool, false).
+		AddOperator(syntax.GE, quantityT, types.Bool, false).
+		AddUnaryOperator(syntax.MINUS, quantityT)
 }
 
 // useRecordsModule predeclares the records, dict shapes, and literal
@@ -169,7 +186,7 @@ func useRecordsModule(h *harness) {
 			0, 0, []bool{true, false}, nil, nil, probeT),
 		"ctx": widgetT,
 	}
-	for _, r := range []*types.Record{httpGetT, probeT, widgetT, widgetSpecT, itemT, nodeT, baseRecT, childRecT, openObjT, readExtraT} {
+	for _, r := range []*types.Record{httpGetT, probeT, widgetT, widgetSpecT, itemT, nodeT, baseRecT, childRecT, openObjT, readExtraT, quantityT} {
 		h.module.predeclared[r.Name()] = r
 		h.module.predeclaredTypes[r.Name()] = r.Class()
 	}

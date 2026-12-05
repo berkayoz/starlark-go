@@ -247,6 +247,15 @@ class Note(Mapping[str, Any]):
 
 class NoteDict(TypedDict, total=False, extra_items=str | int):
     text: Required[str]
+
+class Volume:
+    """A Volume of water."""
+
+    liters: float
+
+    def __add__(self, other: Volume) -> Volume: ...
+    def __lt__(self, other: Volume) -> bool: ...
+    def __neg__(self) -> Volume: ...
 -- host/v1/api.stari --
 """The public API: re-exports of the garden types."""
 
@@ -451,6 +460,17 @@ cfg.‸
 #@ anydiags: yes #@ complete: name, port
 x = stru‸
 #@ complete: struct #@ detail(struct): def struct(**kwargs) -> struct
+-- app/c23.star --
+load("@host//garden.stari", "Volume")
+def f(a: Volume, b: Volume) -> bool:
+    ‸c = -(a + b)  #@ hover: c: Volume
+    d = a ‸+ 1  #@ diag: operator '+' cannot be applied to types 'Volume' and 'int'
+    return a < b and c.liters > 0
+-- app/c24.star --
+load("@host//garden.stari", "Volume")
+v = Volume()
+v.‸
+#@ anydiags: yes #@ complete: liters #@ complete!: __add__, __lt__, __neg__
 -- app/c12.star --
 load("@host//api.stari", "Garden")
 g = Garden()

@@ -413,6 +413,7 @@ func (tg *tagger) recordClass(class *syntax.ClassStmt, r *Record) {
 		classFields []*RecordField // static and class methods
 		classByName = make(map[string]bool)
 		extra       extraFields // from __getattr__ and __setattr__
+		ops         []RecordOperator
 	)
 	add := func(pos syntax.Position, f *RecordField) {
 		if byName[f.Name] != nil || classByName[f.Name] {
@@ -505,6 +506,10 @@ func (tg *tagger) recordClass(class *syntax.ClassStmt, r *Record) {
 				setters[name] = true
 
 			case "overload":
+				if _, ok := OperatorMethod(name); ok {
+					tg.operatorMethod(member, c, r, &ops)
+					continue
+				}
 				// A field whose name is not an identifier:
 				//   @overload
 				//   def __getitem__(self, key: Literal["a-b"]) -> T: ...
@@ -512,7 +517,7 @@ func (tg *tagger) recordClass(class *syntax.ClassStmt, r *Record) {
 				//   def __setitem__(self, key: Literal["a-b"], value: U) -> None: ...
 				nparams := map[string]int{"__getitem__": 1, "__setitem__": 2}[name]
 				if nparams == 0 {
-					tg.errorf(member.Name.NamePos, "@overload is permitted only on __getitem__ and __setitem__")
+					tg.errorf(member.Name.NamePos, "@overload is permitted only on __getitem__, __setitem__, and operator methods")
 					continue
 				}
 				var key *LiteralType
@@ -552,6 +557,14 @@ func (tg *tagger) recordClass(class *syntax.ClassStmt, r *Record) {
 				delete(getters, key.Value())
 
 			default:
+				if _, ok := OperatorMethod(name); ok {
+					tg.operatorMethod(member, c, r, &ops)
+					continue
+				}
+				if name == "__eq__" || name == "__ne__" {
+					tg.errorf(member.Name.NamePos, "%s may not be declared: equality is always permitted", name)
+					continue
+				}
 				if name == "__getattr__" || name == "__setattr__" {
 					tg.extraFieldMethod(member, c, r, &extra)
 					continue
@@ -585,6 +598,47 @@ func (tg *tagger) recordClass(class *syntax.ClassStmt, r *Record) {
 	if extra.read != nil {
 		r.SetExtraFields(extra.read, extra.assign)
 	}
+	for _, o := range ops {
+		if o.Unary() {
+			r.AddUnaryOperator(o.Op, o.Result)
+		} else {
+			r.AddOperator(o.Op, o.Other, o.Result, o.Reflected)
+		}
+	}
+}
+
+// operatorMethod tags an operator method of a record class, such as
+//
+//	def __add__(self, other: Quantity) -> Quantity: ...
+//	def __neg__(self) -> Quantity: ...
+//
+// which declares an operator of the record (see [Record.AddOperator]),
+// not a field. Several declarations of the same method, typically
+// with @overload, declare operators for several operand types.
+func (tg *tagger) operatorMethod(def *syntax.DefStmt, c CallableType, r *Record, ops *[]RecordOperator) {
+	name := def.Name.Name
+	o, _ := OperatorMethod(name)
+	nparams := 1
+	if o.Unary() {
+		nparams = 0
+	}
+	if c.NumNonResidualParams() != nparams || c.VarargsType() != nil || c.KwargsType() != nil {
+		want := "(self, other: T)"
+		if nparams == 0 {
+			want = "(self)"
+		}
+		tg.errorf(def.Lparen, "operator method %s must have the parameters %s", name, want)
+		return
+	}
+	if def.ResultType == nil {
+		tg.errorf(def.Rparen, "operator method %s must declare its result type", name)
+		return
+	}
+	if nparams == 1 {
+		o.Other = c.ParamType(0)
+	}
+	o.Result = c.ResultType()
+	*ops = append(*ops, o)
 }
 
 // extraFields holds the types declared by the __getattr__ and

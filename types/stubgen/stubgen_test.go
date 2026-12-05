@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.starlark.net/syntax"
 	"go.starlark.net/types"
 	"go.starlark.net/types/iface"
 	"go.starlark.net/types/stubgen"
@@ -43,6 +44,7 @@ var (
 	openDictT  = types.NewDictShape("OpenDict")
 	closedT    = types.NewDictShape("ClosedDict")
 	labelsDict = types.NewDictShape("LabelsDict")
+	amountT    = types.NewRecord("Amount")
 	kindT      = types.Literals("http", "tcp", "exec")
 	colorT     = func() types.Type {
 		var values []string
@@ -118,6 +120,18 @@ func init() {
 		SetExtraItems(types.Never)
 	labelsDict.AddKey(types.ShapeKey{Name: "app.name", Type: types.Str}).
 		SetExtraItems(types.Str)
+	num := types.Union(types.Int, types.Float)
+	amountT.SetDoc("An Amount is a number with a unit.").
+		AddField(types.RecordField{Name: "unit", Type: types.Str}).
+		AddOperator(syntax.PLUS, amountT, amountT, false).
+		AddOperator(syntax.STAR, num, amountT, false).
+		AddOperator(syntax.STAR, amountT, types.Float, false).
+		AddOperator(syntax.STAR, num, amountT, true).
+		AddOperator(syntax.SLASHSLASH, types.Int, amountT, false).
+		AddOperator(syntax.PERCENT, types.Int, amountT, false).
+		AddOperator(syntax.LE, amountT, types.Bool, false).
+		AddUnaryOperator(syntax.MINUS, amountT).
+		AddUnaryOperator(syntax.PLUS, amountT)
 	weirdT.SetDoc("Weird has keys that are not identifiers.").
 		AddKey(types.ShapeKey{Name: "a-b", Type: types.Int}).
 		AddKey(types.ShapeKey{Name: "c.d", Type: types.Str, Required: true})
@@ -165,6 +179,7 @@ var (
 			stubgen.TypeEntry("OpenDict", openDictT),
 			stubgen.TypeEntry("ClosedDict", closedT),
 			stubgen.TypeEntry("LabelsDict", labelsDict),
+			stubgen.TypeEntry("Amount", amountT),
 			stubgen.TypeEntry("Meta", metaT), // a re-export
 			stubgen.ValueEntry("make_probe", types.Document(
 				types.NewCallable([]string{"src", "kind", "probe", "strict"},
@@ -301,6 +316,20 @@ func TestCompare(t *testing.T) {
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("Compare:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	// Operators.
+	amount2 := types.NewRecord("Amount").SetDoc("An Amount is a number with a unit.").
+		AddField(types.RecordField{Name: "unit", Type: types.Str}).
+		AddOperator(syntax.PLUS, amountT, amountT, false)
+	got = nil
+	for _, d := range stubgen.Compare(amount2, types.NewRecord("Amount").SetDoc("An Amount is a number with a unit.").
+		AddField(types.RecordField{Name: "unit", Type: types.Str}).
+		AddOperator(syntax.MINUS, amountT, amountT, false)) {
+		got = append(got, d.String())
+	}
+	if want := "Amount: has operators [__add__(record Amount) -> record Amount] in Go, but [__sub__(record Amount) -> record Amount] in the interface file"; strings.Join(got, "\n") != want {
+		t.Errorf("Compare operators:\n%s\nwant:\n%s", strings.Join(got, "\n"), want)
 	}
 
 	// Equivalent types, with unions in different orders.

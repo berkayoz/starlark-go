@@ -32,7 +32,8 @@ func (d Difference) String() string { return d.Path + ": " + d.Msg }
 //     required, read-only and method flags, and doc; their
 //     constructors have the same signature; and they have the same
 //     class fields (static methods; see [types.Record.AddClassField]),
-//     with the same signatures and docs;
+//     with the same signatures and docs, and the same operators, in
+//     order;
 //   - dict shapes have the same name, doc, and keys, and each key
 //     has the same type, required flag, and doc;
 //   - callables have the same signature (parameter names and kinds,
@@ -244,6 +245,12 @@ func (c *comparer) compareRecord(path string, g, l *types.Record) {
 	c.compareOptional(path+".__getattr__", "extra fields of type", gr, lr)
 	c.compareOptional(path+".__setattr__", "extra fields accepting type", ga, la)
 
+	// Operators.
+	gops, lops := operators(g), operators(l)
+	if !slices.Equal(gops, lops) {
+		c.diff(path, "has operators %v in Go, but %v in the interface file", gops, lops)
+	}
+
 	// Class fields (static methods).
 	gnames, lnames = fieldNames(g.ClassFields()), fieldNames(l.ClassFields())
 	if !slices.Equal(gnames, lnames) {
@@ -283,6 +290,20 @@ func (c *comparer) compareOptional(path, what string, goType, loaded types.Type)
 	default:
 		c.compareTypes(path, what, goType, loaded)
 	}
+}
+
+// operators returns canonical descriptions of the operators of a
+// record, in order.
+func operators(r *types.Record) []string {
+	var ops []string
+	for _, o := range r.Operators() {
+		if o.Unary() {
+			ops = append(ops, fmt.Sprintf("%s() -> %s", o.Method(), canon(o.Result)))
+		} else {
+			ops = append(ops, fmt.Sprintf("%s(%s) -> %s", o.Method(), canon(o.Other), canon(o.Result)))
+		}
+	}
+	return ops
 }
 
 func not(b bool) string {

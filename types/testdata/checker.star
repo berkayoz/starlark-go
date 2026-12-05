@@ -2134,3 +2134,25 @@ def f(ints: IntsDict, closed: ClosedDict, name: NameDict, sub: IntsSubDict, req:
     l: Mapping[str, str] = closed
     m: Mapping[str, str] = ints ### `cannot assign type 'IntsDict' to 'm' of type 'Mapping\[str, str\]'`
     n: Mapping[str, str] = name ### `cannot assign type 'NameDict' to 'n' of type 'Mapping\[str, str\]'`
+---
+# record_operators option:records
+# Operators declared by a record (like Python's __add__ and so on).
+def f(a: Quantity, b: Quantity, n: int) -> None:
+    c: Quantity = a + b
+    d: Quantity = a - b
+    e: Quantity = a * 2
+    g: Quantity = 2.5 * a     # reflected (__rmul__)
+    h: Quantity = a / n
+    r: float = a / b          # an overload, chosen by the operand type
+    lt: bool = a < b
+    ge: bool = a >= b
+    neg: Quantity = -a
+    a += b
+    a *= 3
+    x = a + 1 ### `operator '\+' cannot be applied to types 'Quantity' and 'int'`
+    y = 1 - a ### `operator '-' cannot be applied to types 'int' and 'Quantity'`
+    z = a < 1 ### `operator '<' cannot be applied to types 'Quantity' and 'int'`
+    w = +a ### `operator '\+' cannot be applied to type 'Quantity'`
+    eq: bool = a == 1         # equality is always permitted
+    a.amount
+    a.__add__ ### `does not have field '__add__'`
