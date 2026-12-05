@@ -168,7 +168,7 @@ func runMarkers(t *testing.T, ar *archive, utf8 bool) {
 		}
 	}
 	writeFiles(t, root, disk)
-	c := newClient(t, root, clientOptions{utf8: utf8, pull: true})
+	c := newClient(t, root, clientOptions{utf8: utf8})
 	r := &runner{t: t, c: c, root: root, contents: contents, utf8: utf8}
 
 	// Open the files that have markers.
@@ -293,10 +293,8 @@ func matchLocs(got, want []string) bool {
 
 func (r *runner) checkDiagnostics(file string, markers []*marker) {
 	r.t.Helper()
-	var report struct {
-		Items []protocol.Diagnostic `json:"items"`
-	}
-	r.c.call(protocol.MethodTextDocumentDiagnostic, map[string]any{"textDocument": map[string]any{"uri": pathToURI(r.abs(file))}}, &report)
+	var report struct{ Items []protocol.Diagnostic }
+	report.Items = r.c.pushedDiagnostics(r.abs(file))
 	type want struct {
 		m *marker
 		d directive
@@ -566,12 +564,8 @@ func (r *runner) run(m *marker, d directive) {
 			r.errorf(m, d, "got %v, want %v", got, want)
 		}
 	case "fix":
-		var report struct {
-			Items []protocol.Diagnostic `json:"items"`
-		}
-		r.c.call(protocol.MethodTextDocumentDiagnostic, map[string]any{"textDocument": map[string]any{"uri": pathToURI(r.abs(m.file))}}, &report)
 		var diags []protocol.Diagnostic
-		for _, diag := range report.Items {
+		for _, diag := range r.c.pushedDiagnostics(r.abs(m.file)) {
 			if diag.Range.Start == r.pos(m) {
 				diags = append(diags, diag)
 			}

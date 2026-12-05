@@ -80,8 +80,6 @@ type clientCaps struct {
 	dynamicWatch       bool
 	changeAnnotations  bool
 	configuration      bool
-	pullDiagnostics    bool
-	diagnosticRefresh  bool
 	hierarchicalSyms   bool
 	markdown           bool
 	snippets           bool
@@ -244,7 +242,6 @@ func init() {
 		protocol.MethodCallHierarchyOutgoingCalls:       handler((*server).outgoingCalls),
 		protocol.MethodTextDocumentCodeAction:           handler((*server).codeAction),
 		protocol.MethodTextDocumentFormatting:           handler((*server).formatting),
-		protocol.MethodTextDocumentDiagnostic:           handler((*server).pullDiagnostics),
 	}
 }
 
@@ -271,12 +268,8 @@ func (s *server) initialize(params *protocol.InitializeParams) (any, error) {
 			c.changeAnnotations = true
 		}
 		c.configuration = w.Configuration
-		if w.Diagnostics != nil {
-			c.diagnosticRefresh = w.Diagnostics.RefreshSupport
-		}
 	}
 	if td := caps.TextDocument; td != nil {
-		c.pullDiagnostics = td.Diagnostic != nil
 		if td.DocumentSymbol != nil {
 			c.hierarchicalSyms = td.DocumentSymbol.HierarchicalDocumentSymbolSupport
 		}
@@ -355,13 +348,6 @@ func (s *server) initialize(params *protocol.InitializeParams) (any, error) {
 				ChangeNotifications: protocol.Or_string_bool{Value: true},
 			},
 		},
-	}
-	if c.pullDiagnostics {
-		sc.DiagnosticProvider = protocol.Or_DiagnosticOptions_DiagnosticRegistrationOptions{Value: protocol.DiagnosticOptions{
-			Identifier:            "starlark",
-			InterFileDependencies: true,
-			WorkspaceDiagnostics:  false,
-		}}
 	}
 	return &protocol.InitializeResult{
 		Capabilities: sc,

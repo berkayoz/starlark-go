@@ -5,14 +5,12 @@
 package lsp
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -27,8 +25,11 @@ func isStarlark(name string) bool {
 	return strings.HasSuffix(name, ".star") || strings.HasSuffix(name, iface.Ext)
 }
 
-// diagnose computes and publishes (or asks the client to pull) the
-// diagnostics of the open files.
+// diagnose computes and publishes the diagnostics of the open files,
+// and the rebuild errors of the files that are not open.
+//
+// Diagnostics are pushed (textDocument/publishDiagnostics), as by most
+// language servers; the server does not offer pull diagnostics.
 func (s *server) diagnose() {
 	defer func() {
 		if r := recover(); r != nil {
@@ -37,52 +38,37 @@ func (s *server) diagnose() {
 	}()
 	snap := s.session.snapshot()
 	caps := s.capabilities()
-	if caps.pullDiagnostics {
-		if caps.diagnosticRefresh {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			s.conn.Call(ctx, protocol.MethodWorkspaceDiagnosticRefresh, nil, nil)
-			cancel()
+	for _, name := range snap.OpenFiles() {
+		if !isStarlark(name) {
+			continue
 		}
-	} else {
-		for _, name := range snap.OpenFiles() {
-			if !isStarlark(name) {
-				continue
-			}
-			diags := s.fileDiagnostics(snap, name, caps.utf8)
-			s.publish(name, snap.overlay(name).Version, diags)
-		}
+		diags := s.fileDiagnostics(snap, name, caps.utf8)
+		s.publish(name, snap.overlay(name).Version, diags)
 	}
-	s.publishRebuildErrors(snap, caps)
-	s.session.retain(snap)
-}
-
-// publishRebuildErrors publishes the rebuild errors of the files that
-// are not open, which the client neither pulls diagnostics for nor
-// receives them for as open files, even in pull mode, and clears
-// those it published before that are gone or whose files are now
-// open (whose diagnostics then include them).
-func (s *server) publishRebuildErrors(snap *snapshot, caps clientCaps) {
+	// Files with rebuild errors that are not open (an open file's
+	// diagnostics include them).
 	errs := s.rebuild.diagnostics()
-	s.mu.Lock()
-	shown := s.rebuildShown
-	s.rebuildShown = make(map[string]bool)
-	s.mu.Unlock()
 	for name, diags := range errs {
 		if snap.overlay(name) == nil {
 			s.publish(name, 0, s.rebuildDiagnostics(snap, name, diags, caps.utf8))
-			s.mu.Lock()
-			s.rebuildShown[name] = true
-			s.mu.Unlock()
 		}
 	}
-	for name := range shown {
-		if _, ok := errs[name]; ok && snap.overlay(name) == nil {
-			continue
+	// Clear those published before whose errors are gone.
+	s.mu.Lock()
+	shown := s.rebuildShown
+	s.rebuildShown = make(map[string]bool)
+	for name := range errs {
+		if snap.overlay(name) == nil {
+			s.rebuildShown[name] = true
 		}
-		if snap.overlay(name) == nil || caps.pullDiagnostics {
+	}
+	s.mu.Unlock()
+	for name := range shown {
+		if _, ok := errs[name]; !ok && snap.overlay(name) == nil {
 			s.publish(name, 0, nil)
 		}
 	}
+	s.session.retain(snap)
 }
 
 // publish publishes diagnostics if they changed.
@@ -106,28 +92,13 @@ func (s *server) publish(name string, version int32, diags []protocol.Diagnostic
 	})
 }
 
+// clearDiagnostics clears the diagnostics of a closed file, unless it
+// has rebuild errors.
 func (s *server) clearDiagnostics(name string) {
-	if s.capabilities().pullDiagnostics {
-		return
-	}
 	if _, ok := s.rebuild.diagnostics()[name]; ok {
 		return
 	}
 	s.publish(name, 0, nil)
-}
-
-func (s *server) pullDiagnostics(ctx context.Context, snap *snapshot, p *protocol.DocumentDiagnosticParams) (any, error) {
-	name := uriToPath(p.TextDocument.URI)
-	var items []protocol.Diagnostic
-	if name != "" && isStarlark(name) {
-		items = s.fileDiagnostics(snap, name, s.utf8())
-	}
-	if items == nil {
-		items = []protocol.Diagnostic{}
-	}
-	return &protocol.RelatedFullDocumentDiagnosticReport{
-		FullDocumentDiagnosticReport: protocol.FullDocumentDiagnosticReport{Kind: "full", Items: items},
-	}, nil
 }
 
 // suggestionRE matches the spelling suggestion of an error message.

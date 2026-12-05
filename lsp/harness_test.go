@@ -87,7 +87,6 @@ type notification struct {
 // clientOptions configures a test client.
 type clientOptions struct {
 	utf8       bool
-	pull       bool // the client supports pull diagnostics
 	noAnnot    bool // the client does not support change annotations
 	folders    []string
 	progress   bool
@@ -158,9 +157,6 @@ func newClient(t testing.TB, root string, opts clientOptions) *client {
 			"documentChanges":         true,
 			"changeAnnotationSupport": map[string]any{"groupsOnLabel": true},
 		}
-	}
-	if opts.pull {
-		caps["textDocument"].(map[string]any)["diagnostic"] = map[string]any{}
 	}
 	folders := opts.folders
 	if folders == nil {
@@ -241,6 +237,19 @@ func (c *client) handle(ctx context.Context, req *jsonrpc2.Request, reply jsonrp
 		reply(nil, nil)
 	}
 	c.cond.Broadcast()
+}
+
+// pushedDiagnostics waits for the server to publish the diagnostics
+// of the named file, and returns them.
+func (c *client) pushedDiagnostics(name string) []protocol.Diagnostic {
+	c.t.Helper()
+	var diags []protocol.Diagnostic
+	c.waitFor("diagnostics of "+name, func() bool {
+		d, ok := c.diags[name]
+		diags = d
+		return ok
+	})
+	return diags
 }
 
 // waitFor waits until cond (called with c.mu held) is true.

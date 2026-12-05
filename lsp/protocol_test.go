@@ -4,7 +4,7 @@
 
 package lsp
 
-// Protocol tests: push and pull diagnostics, progress, watched files,
+// Protocol tests: diagnostics, progress, watched files,
 // workspace folders, cancellation, and the rebuild command.
 
 import (
@@ -98,46 +98,6 @@ func TestPushDiagnostics(t *testing.T) {
 	diags = c.waitDiagnostics(name, 1)
 	if !strings.Contains(diags[0].Message, "cannot assign") {
 		t.Errorf("got %q", diags[0].Message)
-	}
-}
-
-func TestPullDiagnosticsRefresh(t *testing.T) {
-	dir := tempDir(t)
-	writeFiles(t, dir, []archiveFile{
-		{"lib.star", "def f(x: int) -> int:\n    return x\n"},
-		{"main.star", "load(\"//lib.star\", \"f\")\ny: int = f(1)\n"},
-	})
-	c := newClient(t, dir, clientOptions{pull: true})
-	lib, main := filepath.Join(dir, "lib.star"), filepath.Join(dir, "main.star")
-	c.open(main, "load(\"//lib.star\", \"f\")\ny: int = f(1)\n")
-	c.open(lib, "def f(x: int) -> int:\n    return x\n")
-	pull := func() []protocol.Diagnostic {
-		var report protocol.RelatedFullDocumentDiagnosticReport
-		c.call(protocol.MethodTextDocumentDiagnostic, map[string]any{"textDocument": map[string]any{"uri": pathToURI(main)}}, &report)
-		return report.Items
-	}
-	if d := pull(); len(d) != 0 {
-		t.Fatalf("unexpected diagnostics: %v", d)
-	}
-	// Changing the loaded file changes the diagnostics of main.star,
-	// and the server asks the client to pull them again.
-	c.change(lib, 2, "def f(x: str) -> int:\n    return 1\n")
-	c.waitFor("a diagnostic refresh", func() bool {
-		for _, m := range c.requests {
-			if m == protocol.MethodWorkspaceDiagnosticRefresh {
-				return true
-			}
-		}
-		return false
-	})
-	if d := pull(); len(d) != 1 || !strings.Contains(d[0].Message, "parameter 'x'") {
-		t.Fatalf("got %v, want an error in the call of f", d)
-	}
-	// No push diagnostics with a pull client.
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.diags) > 0 {
-		t.Errorf("got push diagnostics from a pull client: %v", c.diags)
 	}
 }
 
@@ -386,12 +346,6 @@ func TestCancellation(t *testing.T) {
 }
 
 func TestRebuild(t *testing.T) {
-	for _, pull := range []bool{false, true} {
-		t.Run(fmt.Sprintf("pull=%v", pull), func(t *testing.T) { testRebuild(t, pull) })
-	}
-}
-
-func testRebuild(t *testing.T, pull bool) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Skip(err)
@@ -409,7 +363,7 @@ func testRebuild(t *testing.T, pull bool) {
 		{"app/main.star", "x = 1\n"},
 	})
 	t.Setenv("STARLARK_LSP_REBUILD", env)
-	c := newClient(t, dir, clientOptions{progress: true, pull: pull})
+	c := newClient(t, dir, clientOptions{progress: true})
 	main := filepath.Join(dir, "app", "main.star")
 	c.open(main, "_fn\n")
 	labels := func() map[string]bool {

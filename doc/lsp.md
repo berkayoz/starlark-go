@@ -239,11 +239,8 @@ When the client reports a change to a watched file
    - through `window/showMessage`;
    - as a diagnostic at the top of each file that triggered the run.
 
-   The next successful run clears the diagnostic. For an open file,
-   the diagnostic is part of the file's diagnostics, pushed or pulled.
-   For a file that isn't open, it is pushed with
-   `textDocument/publishDiagnostics` even when the client pulls
-   diagnostics, since a client pulls them only for open files.
+   The next successful run clears the diagnostic. It is published
+   whether or not the file is open.
 
 gopls and rust-analyzer similarly ask the build tool for project
 information.
@@ -285,15 +282,22 @@ pyright does by default. They cover:
 - failures of the rebuild command.
 
 Diagnostics are updated while typing, after a short pause (200ms by
-default; set it with the `diagnosticDelay` setting). The server uses
-one of two modes, depending on the client:
+default; set it with the `diagnosticDelay` setting). The server
+publishes them with `textDocument/publishDiagnostics`, each set
+tagged with the document's version. It sends a file's diagnostics
+again only when they change, and an empty list when they're gone.
+After any change, it recomputes the diagnostics of every open file,
+since a change to one file can change those of the files that load
+it.
 
-- **Pull.** If the client supports pull diagnostics
-  (`textDocument/diagnostic`), the server answers those requests, and
-  sends `workspace/diagnostic/refresh` after changes, since a change
-  to one file can change the diagnostics of the files that load it.
-- **Push.** Otherwise it publishes them with
-  `textDocument/publishDiagnostics`.
+The server doesn't offer pull diagnostics (`textDocument/diagnostic`,
+LSP 3.17). Every client supports push, and it's what most language
+servers use, gopls, rust-analyzer and clangd among them. Pull lets
+the client decide when diagnostics are computed. That matters when
+they're expensive, but checking a file here takes milliseconds and
+the results are cached. Offering both would mean two code paths, and
+rebuild errors for files that aren't open would need pushing anyway,
+or workspace pull.
 
 A diagnostic with a spelling suggestion carries it in its `data`, for
 the quick fix.
@@ -556,8 +560,7 @@ The server:
   handled as if the client had reported it, including starting the
   rebuild command if the file matches its watch globs. Without
   watchers, the server only notices files that it has read.
-- **Diagnostics.** Pushes them, or answers pulls
-  (`textDocument/diagnostic`) and sends `workspace/diagnostic/refresh`.
+- **Diagnostics.** Pushes them (`textDocument/publishDiagnostics`).
 - **Configuration.** Reads the `starlark` section of
   `workspace/configuration`, at startup and on
   `workspace/didChangeConfiguration`:
@@ -671,8 +674,8 @@ pyright and clangd.
   - a predeclared environment with a context record, documented
     built-ins and literal-typed parameters;
   - two packages with a `@dep` label.
-- **Protocol tests** (`protocol_test.go`) cover push and pull
-  diagnostics, progress, watched files, multiple folders,
+- **Protocol tests** (`protocol_test.go`) cover diagnostics,
+  progress, watched files, multiple folders,
   cancellation, the check command, and the rebuild command. For the
   rebuild command, the test binary rewrites an interface file, and
   the test checks that completion changes after the watched file is
