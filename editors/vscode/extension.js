@@ -32,6 +32,10 @@ async function start() {
       { scheme: "untitled", language: "starlark" },
     ],
     outputChannel,
+    // Notify the server of changes to the starlark.* settings, which
+    // it reads with workspace/configuration (diagnosticDelay,
+    // hostQueryDelay, hosts).
+    synchronize: { configurationSection: "starlark" },
   });
   try {
     await client.start();

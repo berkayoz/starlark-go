@@ -2,7 +2,7 @@ Interface files of the project's own package: navigation inside
 them, re-exports, renaming fields with possible references, symbols,
 organizing loads, and formatting.
 
--- starlark-project.json --
+-- starlark.json --
 {"version": 1, "packages": [{"name": "//", "root": "."}]}
 -- types.stari --
 """Settings of the app."""

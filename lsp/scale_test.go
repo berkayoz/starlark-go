@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"go.starlark.net/internal/ide"
 	"go.starlark.net/lsp/protocol"
 )
 
@@ -66,7 +67,7 @@ func TestScale(t *testing.T) {
 	const n = 1000
 	main := "load(\"//api.stari\", \"R500\")\nr = R500(name = \"name001\")\nx = r.child\nr.child = {\"name\": \"name002\", \"items\": []}\n"
 	writeFiles(t, dir, []archiveFile{
-		{"starlark-project.json", `{"version": 1, "packages": [{"root": "."}]}`},
+		{"starlark.json", `{"version": 1, "packages": [{"root": "."}]}`},
 		{"api.stari", genRecords(n)},
 		{"main.star", main},
 	})
@@ -77,7 +78,7 @@ func TestScale(t *testing.T) {
 	c.waitDiagnostics(name, 0)
 	t.Logf("cold: %v", time.Since(start))
 
-	doc := map[string]any{"uri": pathToURI(name)}
+	doc := map[string]any{"uri": ide.PathToURI(name)}
 	measure := func(what string, f func()) {
 		f() // warm up
 		var times []time.Duration

@@ -7,12 +7,13 @@ package lsp
 // Marker tests.
 //
 // Each archive in testdata/*.txtar is a fixture project: source
-// files, interface files, and project files. In a file, the character
-// ‸ marks a cursor (it is removed from the file), and comments of
-// the form "#@ directive" state what the server must answer at the
-// most recent cursor of the file. A directive comment is either on
-// the line of the cursor, after it, or on a following line of its
-// own (necessary when the cursor is inside an unterminated string).
+// files, interface files, and static descriptions (starlark.json). In
+// a file, the character ‸ marks a cursor (it is removed from the
+// file), and comments of the form "#@ directive" state what the
+// server must answer at the most recent cursor of the file. A
+// directive comment is either on the line of the cursor, after it, or
+// on a following line of its own (necessary when the cursor is inside
+// an unterminated string).
 //
 // Directives (locations are path:line:col, with the path relative to
 // the archive root and the column in runes, 1-based, or path:line):
@@ -52,15 +53,19 @@ package lsp
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf16"
 	"unicode/utf8"
 
+	"go.starlark.net/internal/ide"
 	"go.starlark.net/lsp/protocol"
 )
 
@@ -180,7 +185,7 @@ func runMarkers(t *testing.T, ar *archive, utf8 bool) {
 		}
 	}
 	// Diagnostics of opened files.
-	for _, file := range sortedKeys(opened) {
+	for _, file := range slices.Sorted(maps.Keys(opened)) {
 		if !hasDirective(markers, file, "anydiags") {
 			r.checkDiagnostics(file, markers)
 		}
@@ -219,26 +224,23 @@ func (r *runner) rel(name string) string {
 	return filepath.ToSlash(rel)
 }
 
-func (r *runner) mapper(file string) *mapper {
-	return newMapper([]byte(r.contents[file]), r.utf8)
-}
-
 // pos returns the LSP position of a marker.
 func (r *runner) pos(m *marker) protocol.Position {
-	l, ch := r.mapper(m.file).position(m.off)
-	return protocol.Position{Line: l, Character: ch}
+	return lspPosition(r.contents[m.file], m.off, r.utf8)
 }
 
 // locString formats an LSP location as path:line:col.
 func (r *runner) locString(uri protocol.DocumentURI, p protocol.Position) string {
-	name := r.rel(uriToPath(uri))
+	name := r.rel(ide.URIToPath(uri))
 	content, ok := r.contents[name]
 	if !ok {
-		data, _ := os.ReadFile(uriToPath(uri))
+		data, _ := os.ReadFile(ide.URIToPath(uri))
 		content = string(data)
 	}
-	mm := newMapper([]byte(content), r.utf8)
-	line, col := mm.syntaxPos(mm.offset(p.Line, p.Character))
+	off := ide.NewMapper([]byte(content), r.utf8).Offset(p.Line, p.Character)
+	before := content[:off]
+	line := strings.Count(before, "\n") + 1
+	col := utf8.RuneCountInString(before[strings.LastIndex(before, "\n")+1:]) + 1
 	return fmt.Sprintf("%s:%d:%d", name, line, col)
 }
 
@@ -248,7 +250,7 @@ func (r *runner) errorf(m *marker, d directive, format string, args ...any) {
 }
 
 func (r *runner) textDoc(m *marker) map[string]any {
-	return map[string]any{"textDocument": map[string]any{"uri": pathToURI(r.abs(m.file))}, "position": r.pos(m)}
+	return map[string]any{"textDocument": map[string]any{"uri": ide.PathToURI(r.abs(m.file))}, "position": r.pos(m)}
 }
 
 func splitList(s string) []string {
@@ -324,14 +326,14 @@ func (r *runner) checkDiagnostics(file string, markers []*marker) {
 		if !found {
 			var got []string
 			for _, d := range report.Items {
-				got = append(got, fmt.Sprintf("%s: %s", r.locString(pathToURI(r.abs(file)), d.Range.Start), d.Message))
+				got = append(got, fmt.Sprintf("%s: %s", r.locString(ide.PathToURI(r.abs(file)), d.Range.Start), d.Message))
 			}
 			r.errorf(w.m, w.d, "no diagnostic %q at %d:%d; got:\n\t%s", w.d.want, w.m.line, w.m.col, strings.Join(got, "\n\t"))
 		}
 	}
 	for i, d := range report.Items {
 		if !matched[i] {
-			r.t.Errorf("%s: unexpected diagnostic: %s", r.locString(pathToURI(r.abs(file)), d.Range.Start), d.Message)
+			r.t.Errorf("%s: unexpected diagnostic: %s", r.locString(ide.PathToURI(r.abs(file)), d.Range.Start), d.Message)
 		}
 	}
 }
@@ -474,7 +476,7 @@ func (r *runner) run(m *marker, d directive) {
 		var hs []protocol.DocumentHighlight
 		r.c.call(protocol.MethodTextDocumentDocumentHighlight, r.textDoc(m), &hs)
 		var got []string
-		uri := pathToURI(r.abs(m.file))
+		uri := ide.PathToURI(r.abs(m.file))
 		for _, h := range hs {
 			s := r.locString(uri, h.Range.Start)
 			s = s[strings.Index(s, ":")+1:]
@@ -523,7 +525,7 @@ func (r *runner) run(m *marker, d directive) {
 		got := sure
 		if d.name == "possible" {
 			got = possible
-			if len(possible) > 0 && we.ChangeAnnotations[possibleAnnotation].NeedsConfirmation != true {
+			if len(possible) > 0 && we.ChangeAnnotations["possible"].NeedsConfirmation != true {
 				r.errorf(m, d, "possible references do not need confirmation")
 			}
 		}
@@ -576,7 +578,7 @@ func (r *runner) run(m *marker, d directive) {
 		}
 		var actions []protocol.CodeAction
 		r.c.call(protocol.MethodTextDocumentCodeAction, map[string]any{
-			"textDocument": map[string]any{"uri": pathToURI(r.abs(m.file))},
+			"textDocument": map[string]any{"uri": ide.PathToURI(r.abs(m.file))},
 			"range":        diags[0].Range,
 			"context":      map[string]any{"diagnostics": diags, "only": []string{"quickfix"}},
 		}, &actions)
@@ -590,7 +592,7 @@ func (r *runner) run(m *marker, d directive) {
 		r.errorf(m, d, "no quick fix %q; got %q", d.want, titles)
 	case "symbols":
 		var syms []protocol.DocumentSymbol
-		r.c.call(protocol.MethodTextDocumentDocumentSymbol, map[string]any{"textDocument": map[string]any{"uri": pathToURI(r.abs(m.file))}}, &syms)
+		r.c.call(protocol.MethodTextDocumentDocumentSymbol, map[string]any{"textDocument": map[string]any{"uri": ide.PathToURI(r.abs(m.file))}}, &syms)
 		if got := outline(syms); got != d.want {
 			r.errorf(m, d, "got\n\t%s\nwant\n\t%s", got, d.want)
 		}
@@ -599,11 +601,11 @@ func (r *runner) run(m *marker, d directive) {
 		r.c.call(protocol.MethodWorkspaceSymbol, map[string]any{"query": d.arg}, &syms)
 		have := make(map[string]bool)
 		for _, s := range syms {
-			have[s.Name+"@"+r.rel(uriToPath(s.Location.URI))] = true
+			have[s.Name+"@"+r.rel(ide.URIToPath(s.Location.URI))] = true
 		}
 		for _, w := range splitList(d.want) {
 			if !have[w] {
-				r.errorf(m, d, "no workspace symbol %s in %v", w, sortedKeys(have))
+				r.errorf(m, d, "no workspace symbol %s in %v", w, slices.Sorted(maps.Keys(have)))
 			}
 		}
 	default:
@@ -683,14 +685,14 @@ func outline(syms []protocol.DocumentSymbol) string {
 
 // apply applies text edits to content.
 func apply(content string, edits []protocol.TextEdit, utf8 bool) string {
-	m := newMapper([]byte(content), utf8)
+	m := ide.NewMapper([]byte(content), utf8)
 	type span struct {
 		start, end int
 		text       string
 	}
 	var spans []span
 	for _, e := range edits {
-		spans = append(spans, span{m.offset(e.Range.Start.Line, e.Range.Start.Character), m.offset(e.Range.End.Line, e.Range.End.Character), e.NewText})
+		spans = append(spans, span{m.Offset(e.Range.Start.Line, e.Range.Start.Character), m.Offset(e.Range.End.Line, e.Range.End.Character), e.NewText})
 	}
 	sort.SliceStable(spans, func(i, j int) bool { return spans[i].start > spans[j].start })
 	for _, s := range spans {
@@ -702,7 +704,7 @@ func apply(content string, edits []protocol.TextEdit, utf8 bool) string {
 func (r *runner) checkFormat(file, want string) {
 	var edits []protocol.TextEdit
 	r.c.call(protocol.MethodTextDocumentFormatting, map[string]any{
-		"textDocument": map[string]any{"uri": pathToURI(r.abs(file))},
+		"textDocument": map[string]any{"uri": ide.PathToURI(r.abs(file))},
 		"options":      map[string]any{"tabSize": 4, "insertSpaces": true},
 	}, &edits)
 	if got := apply(r.contents[file], edits, r.utf8); got != want {
@@ -713,17 +715,30 @@ func (r *runner) checkFormat(file, want string) {
 func (r *runner) checkOrganize(file, want string) {
 	var actions []protocol.CodeAction
 	r.c.call(protocol.MethodTextDocumentCodeAction, map[string]any{
-		"textDocument": map[string]any{"uri": pathToURI(r.abs(file))},
+		"textDocument": map[string]any{"uri": ide.PathToURI(r.abs(file))},
 		"range":        protocol.Range{},
 		"context":      map[string]any{"diagnostics": []any{}, "only": []string{"source.organizeImports"}},
 	}, &actions)
 	got := r.contents[file]
 	for _, a := range actions {
 		if a.Kind == protocol.CodeActionKindSourceOrganizeImports && a.Edit != nil {
-			got = apply(got, a.Edit.Changes[pathToURI(r.abs(file))], r.utf8)
+			got = apply(got, a.Edit.Changes[ide.PathToURI(r.abs(file))], r.utf8)
 		}
 	}
 	if got != want {
 		r.t.Errorf("organizing loads of %s: got\n%s\nwant\n%s", file, got, want)
 	}
+}
+
+// lspPosition returns the LSP position of a byte offset of content, in
+// UTF-8 bytes or UTF-16 code units.
+func lspPosition(content string, off int, utf8 bool) protocol.Position {
+	before := content[:off]
+	line := strings.Count(before, "\n")
+	rest := before[strings.LastIndex(before, "\n")+1:]
+	char := len(rest)
+	if !utf8 {
+		char = len(utf16.Encode([]rune(rest)))
+	}
+	return protocol.Position{Line: uint32(line), Character: uint32(char)}
 }

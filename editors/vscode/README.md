@@ -41,9 +41,29 @@ started for `.star` and `.stari` files whatever their language, though.
   it serves LSP over stdio).
 - `starlark.trace.server`: `off`, `messages`, or `verbose` to log the LSP
   messages.
+- `starlark.diagnosticDelay`, `starlark.hostQueryDelay` and
+  `starlark.hosts`: settings of the server (see
+  [doc/lsp.md](../../doc/lsp.md#settings)). The server reads them, and
+  reads them again when they change.
+
+`starlark.server.path`, `starlark.server.args` and `starlark.hosts`
+name programs to run, so they can be set only in user (or remote)
+settings, not in a workspace's `.vscode/settings.json`: opening a
+repository must not run a program it names (see
+[Security](../../doc/lsp.md#security)).
+
+## Projects and hosts
+
+The server finds the project of each file itself (see
+[doc/lsp.md](../../doc/lsp.md#finding-the-project-of-a-file)): a
+hand-written `starlark.json`, or the marker file of a host installed
+on the machine, whose driver the server runs. A host installs itself
+with its own command, which writes a manifest into
+`~/.config/starlark/hosts` (or the platform's equivalent); nothing is
+configured in VS Code. `starlark-lsp hosts` lists the hosts installed.
 
 Output and errors are in View > Output > "Starlark". Changing the path or
-the arguments restarts the server; after rebuilding the server, run
+the arguments restarts the server; after building a new server, run
 "Starlark: Restart language server" from the command palette.
 
 Format on save and organize loads on save, in `settings.json`:
@@ -62,5 +82,7 @@ declaration of its type. It has no default key binding; bind
 ## Testing
 
 `TESTING.md`, in this folder of the repository, is a checklist for
-testing the client and the server by hand, with the example workspace
-in `example/`, on Linux, macOS and Windows.
+testing the client and the server by hand, on Linux, macOS and
+Windows, with the example workspace in `example/` (a static
+description) and the example host in `example-host/` (a host project,
+with a host program that needs nothing but Go).

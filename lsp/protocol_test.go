@@ -5,7 +5,7 @@
 package lsp
 
 // Protocol tests: diagnostics, progress, watched files,
-// workspace folders, cancellation, and the rebuild command.
+// workspace folders, and cancellation.
 
 import (
 	"context"
@@ -19,47 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"go.starlark.net/internal/ide"
 	"go.starlark.net/lsp/internal/jsonrpc2"
 	"go.starlark.net/lsp/protocol"
 )
-
-// TestMain lets the test binary act as the rebuild command of
-// TestRebuild: with STARLARK_LSP_REBUILD set, it rewrites an interface
-// file instead of running the tests.
-func TestMain(m *testing.M) {
-	if out := os.Getenv("STARLARK_LSP_REBUILD"); out != "" {
-		rebuildHelper(out)
-		return
-	}
-	os.Exit(m.Run())
-}
-
-// rebuildHelper is the rebuild command: it reads the watched file
-// schema.star, and declares each name it lists (one per line) as a
-// function in the interface file out. A line "fail" makes it fail.
-func rebuildHelper(out string) {
-	data, err := os.ReadFile("schema.star")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	var b strings.Builder
-	b.WriteString("\"\"\"Generated.\"\"\"\n")
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "#"))
-		if line == "fail" {
-			fmt.Fprintln(os.Stderr, "schema.star: the schema is invalid")
-			os.Exit(1)
-		}
-		if line != "" {
-			fmt.Fprintf(&b, "def %s() -> None: ...\n", line)
-		}
-	}
-	if err := os.WriteFile(out, []byte(b.String()), 0o644); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-}
 
 func tempDir(t *testing.T) string {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -105,8 +68,8 @@ func TestProgressAndWatchers(t *testing.T) {
 	dir := tempDir(t)
 	envDir := tempDir(t) // outside the workspace
 	writeFiles(t, dir, []archiveFile{
-		{"starlark-project.json", fmt.Sprintf(`{"version": 1, "packages": [{"root": ".", "predeclared": [{"files": "**/*.star", "interface": %q}]}],
-			"rebuild": {"command": ["true"], "watch": ["schema/**", "../shared/*.yaml"]}}`, filepath.Join(envDir, "env.stari"))},
+		{"starlark.json", fmt.Sprintf(`{"version": 1, "packages": [{"root": ".", "predeclared": [{"files": "**/*.star", "interface": %q}]}]}`,
+			filepath.Join(envDir, "env.stari"))},
 		{"a.star", "x = 1\n"},
 		{"b.star", "y = 2\n"},
 	})
@@ -133,10 +96,7 @@ func TestProgressAndWatchers(t *testing.T) {
 		t.Fatalf("registered %s", reg.Method)
 	}
 	data, _ := json.Marshal(reg.RegisterOptions)
-	for _, want := range []string{"starlark-project.json", "**/*.stari", "**/*.star",
-		string(pathToURI(filepath.Join(dir, "schema"))) + `","pattern":"**"`,
-		string(pathToURI(filepath.Join(filepath.Dir(dir), "shared"))) + `","pattern":"*.yaml"`,
-		string(pathToURI(envDir))} {
+	for _, want := range []string{`"**/starlark.json"`, `"**/*.stari"`, `"**/*.star"`, string(ide.PathToURI(envDir))} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("watchers %s do not include %q", data, want)
 		}
@@ -149,7 +109,7 @@ func TestProgressAndWatchers(t *testing.T) {
 	c.waitDiagnostics(a, 1)
 	writeFiles(t, envDir, []archiveFile{{"env.stari", "def old() -> None: ...\ndef new() -> None: ...\n"}})
 	c.conn.Notify(protocol.MethodWorkspaceDidChangeWatchedFiles, map[string]any{
-		"changes": []any{map[string]any{"uri": pathToURI(filepath.Join(envDir, "env.stari")), "type": protocol.FileChangeTypeChanged}},
+		"changes": []any{map[string]any{"uri": ide.PathToURI(filepath.Join(envDir, "env.stari")), "type": protocol.FileChangeTypeChanged}},
 	})
 	c.waitDiagnostics(a, 0)
 }
@@ -169,7 +129,7 @@ func TestRefreshWithoutWatchers(t *testing.T) {
 	c.waitDiagnostics(a, 1)
 
 	writeFiles(t, dir, []archiveFile{{"b.star", "def old() -> None: pass\ndef new() -> None: pass\n"}})
-	c.conn.Notify(protocol.MethodTextDocumentDidSave, map[string]any{"textDocument": map[string]any{"uri": pathToURI(a)}})
+	c.conn.Notify(protocol.MethodTextDocumentDidSave, map[string]any{"textDocument": map[string]any{"uri": ide.PathToURI(a)}})
 	c.waitDiagnostics(a, 0)
 
 	writeFiles(t, dir, []archiveFile{{"b.star", "def new() -> None: pass\n"}})
@@ -208,9 +168,9 @@ func TestDirectoryIndex(t *testing.T) {
 	if got := symbols("gamma"); !slices.Contains(got, "gamma") {
 		t.Fatalf("symbols = %v, want gamma", got)
 	}
-	reads := c.server.session.dirReads.Load()
+	reads := c.server.session.DirReads()
 	symbols("gamma")
-	if n := c.server.session.dirReads.Load(); n != reads {
+	if n := c.server.session.DirReads(); n != reads {
 		t.Errorf("a second request read %d directories, want 0", n-reads)
 	}
 	// A new file, not reported by the client, is found; only its
@@ -219,7 +179,7 @@ func TestDirectoryIndex(t *testing.T) {
 	if got := symbols("delta"); !slices.Contains(got, "delta") {
 		t.Errorf("symbols = %v, want delta", got)
 	}
-	if n := c.server.session.dirReads.Load(); n != reads+1 {
+	if n := c.server.session.DirReads(); n != reads+1 {
 		t.Errorf("after a new file, read %d directories, want 1", n-reads)
 	}
 	// A file open in the editor but not saved is found too.
@@ -230,7 +190,7 @@ func TestDirectoryIndex(t *testing.T) {
 }
 
 // TestForgetRemovedFiles checks that the session does not retain the
-// modules of files that no longer exist.
+// modules of files that no longer exist, nor old versions of files.
 func TestForgetRemovedFiles(t *testing.T) {
 	dir := tempDir(t)
 	writeFiles(t, dir, []archiveFile{{"a.star", "x = 1\n"}})
@@ -240,31 +200,63 @@ func TestForgetRemovedFiles(t *testing.T) {
 	c.open(b, "y = undefined\n") // never saved
 	c.waitDiagnostics(a, 1)
 	c.waitDiagnostics(b, 1)
-	latest := func(name string) bool {
-		s := c.server.session
-		s.latestMu.Lock()
-		defer s.latestMu.Unlock()
-		return s.latest[name] != nil
-	}
+	latest := c.server.session.Retained
 	if !latest(a) || !latest(b) {
 		t.Fatalf("open files not loaded")
 	}
-	c.conn.Notify(protocol.MethodTextDocumentDidClose, map[string]any{"textDocument": map[string]any{"uri": pathToURI(b)}})
-	c.conn.Notify(protocol.MethodTextDocumentDidClose, map[string]any{"textDocument": map[string]any{"uri": pathToURI(a)}})
+	c.conn.Notify(protocol.MethodTextDocumentDidClose, map[string]any{"textDocument": map[string]any{"uri": ide.PathToURI(b)}})
+	c.conn.Notify(protocol.MethodTextDocumentDidClose, map[string]any{"textDocument": map[string]any{"uri": ide.PathToURI(a)}})
 	if err := os.Remove(a); err != nil {
 		t.Fatal(err)
 	}
 	c.conn.Notify(protocol.MethodWorkspaceDidChangeWatchedFiles, map[string]any{
-		"changes": []any{map[string]any{"uri": pathToURI(a), "type": protocol.FileChangeTypeDeleted}},
+		"changes": []any{map[string]any{"uri": ide.PathToURI(a), "type": protocol.FileChangeTypeDeleted}},
 	})
 	c.waitFor("removed files forgotten", func() bool { return !latest(a) && !latest(b) })
+
+	// A file loaded in two contexts, as a dependency of a file of
+	// another project and as a root file of its own (see
+	// testdata/contexts.txtar): the session retains both modules, and
+	// drops the old ones when the file is edited.
+	ws := tempDir(t)
+	writeFiles(t, ws, []archiveFile{
+		{"ta/t.stari", "class Foo:\n    x: int\n"},
+		{"tb/t.stari", "class Foo:\n    x: int\n"},
+		{"a/starlark.json", `{"version": 1, "packages": [{"root": ".", "labels": {"@b": "../b", "@t": "../ta"}}]}`},
+		{"b/starlark.json", `{"version": 1, "packages": [{"root": ".", "labels": {"@t": "../tb"}}]}`},
+	})
+	const mainSrc = "load(\"@b//lib.star\", \"make\")\nload(\"@t//t.stari\", \"Foo\")\n\ndef f(foo: Foo) -> Foo:\n    return make(foo)\n"
+	const libSrc = "load(\"@t//t.stari\", \"Foo\")\n\ndef make(foo: Foo) -> Foo:\n    return foo\n"
+	main, lib := filepath.Join(ws, "a", "main.star"), filepath.Join(ws, "b", "lib.star")
+	writeFiles(t, ws, []archiveFile{{"a/main.star", mainSrc}, {"b/lib.star", libSrc}})
+	c = newClient(t, ws, clientOptions{})
+	c.open(main, mainSrc)
+	c.open(lib, libSrc)
+	c.waitDiagnostics(main, 0)
+	c.waitDiagnostics(lib, 0)
+	// a/main.star, b/lib.star in a and in b, and the two t.stari.
+	const want = 5
+	cached := c.server.session.CachedModules
+	c.waitFor("5 cached modules", func() bool { return cached() == want })
+	for i := 2; i < 6; i++ {
+		undefined := fmt.Sprintf("undefined%d", i)
+		c.change(lib, i, libSrc+"z = "+undefined+"\n")
+		c.waitFor("diagnostic of edit", func() bool {
+			d := c.diags[lib]
+			return len(d) == 1 && strings.Contains(d[0].Message, undefined)
+		})
+		c.waitFor("old modules dropped", func() bool { return cached() == want })
+	}
+	if !c.server.session.Retained(main) || !c.server.session.Retained(lib) {
+		t.Errorf("open files not retained")
+	}
 }
 
 func TestMultipleFolders(t *testing.T) {
 	one, two, three := tempDir(t), tempDir(t), tempDir(t)
-	writeFiles(t, one, []archiveFile{{"starlark-project.json", `{"version": 1, "packages": [{"root": "."}]}`}, {"one.star", "def alpha(): pass\n"}})
-	writeFiles(t, two, []archiveFile{{"starlark-project.json", `{"version": 1, "packages": [{"root": "."}]}`}, {"two.star", "def alpine(): pass\n"}})
-	writeFiles(t, three, []archiveFile{{"starlark-project.json", `{"version": 1, "packages": [{"root": "."}]}`}, {"three.star", "def alps(): pass\n"}})
+	writeFiles(t, one, []archiveFile{{"starlark.json", `{"version": 1, "packages": [{"root": "."}]}`}, {"one.star", "def alpha(): pass\n"}})
+	writeFiles(t, two, []archiveFile{{"starlark.json", `{"version": 1, "packages": [{"root": "."}]}`}, {"two.star", "def alpine(): pass\n"}})
+	writeFiles(t, three, []archiveFile{{"starlark.json", `{"version": 1, "packages": [{"root": "."}]}`}, {"three.star", "def alps(): pass\n"}})
 	c := newClient(t, one, clientOptions{folders: []string{one, two}})
 	symbols := func() map[string]bool {
 		var syms []protocol.SymbolInformation
@@ -279,8 +271,8 @@ func TestMultipleFolders(t *testing.T) {
 		t.Errorf("symbols = %v, want alpha and alpine", got)
 	}
 	c.conn.Notify(protocol.MethodWorkspaceDidChangeWorkspaceFolders, map[string]any{"event": map[string]any{
-		"added":   []any{map[string]any{"uri": pathToURI(three), "name": "three"}},
-		"removed": []any{map[string]any{"uri": pathToURI(one), "name": "one"}},
+		"added":   []any{map[string]any{"uri": ide.PathToURI(three), "name": "three"}},
+		"removed": []any{map[string]any{"uri": ide.PathToURI(one), "name": "one"}},
 	}})
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -348,137 +340,77 @@ func TestCancellation(t *testing.T) {
 	}
 }
 
-func TestRebuild(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Skip(err)
-	}
+// TestExternalDiagnostics checks that diagnostics from outside the
+// checker (in the future, those of host drivers) are published for
+// files whose diagnostics the client would not otherwise see: files
+// that are not open, as well as open files, merged with their own; and
+// that they are cleared when they are gone.
+func TestExternalDiagnostics(t *testing.T) {
 	dir := tempDir(t)
-	env := filepath.Join(dir, "gen", "env.stari")
+	marker := filepath.Join(dir, "host.yaml")
+	main := filepath.Join(dir, "main.star")
 	writeFiles(t, dir, []archiveFile{
-		{"starlark-project.json", fmt.Sprintf(`{
-			"version": 1,
-			"packages": [{"root": "app", "predeclared": [{"files": "**/*.star", "interface": "gen/env.stari"}]}],
-			"rebuild": {"command": [%q, "-test.run=^$"], "watch": ["schema.star"]}
-		}`, exe)},
-		{"schema.star", "# old_fn\n"},
-		{"gen/env.stari", "def old_fn() -> None: ...\n"},
-		{"app/main.star", "x = 1\n"},
+		{"host.yaml", "kind: garden\nbeds: 🌱 three\n"},
+		{"main.star", "x = 1\n"},
 	})
-	t.Setenv("STARLARK_LSP_REBUILD", env)
-	c := newClient(t, dir, clientOptions{progress: true})
-	main := filepath.Join(dir, "app", "main.star")
-	c.open(main, "_fn\n")
-	labels := func() map[string]bool {
-		var list protocol.CompletionList
-		c.call(protocol.MethodTextDocumentCompletion, map[string]any{
-			"textDocument": map[string]any{"uri": pathToURI(main)},
-			"position":     protocol.Position{Line: 0, Character: 0},
-		}, &list)
-		got := make(map[string]bool)
-		for _, it := range list.Items {
-			got[it.Label] = true
-		}
-		return got
-	}
-	if got := labels(); !got["old_fn"] || got["new_fn"] {
-		t.Fatalf("before the rebuild: old_fn=%v new_fn=%v", got["old_fn"], got["new_fn"])
-	}
-	touch := func(content string) {
-		writeFiles(t, dir, []archiveFile{{"schema.star", content}})
-		c.conn.Notify(protocol.MethodWorkspaceDidChangeWatchedFiles, map[string]any{
-			"changes": []any{map[string]any{"uri": pathToURI(filepath.Join(dir, "schema.star")), "type": protocol.FileChangeTypeChanged}},
-		})
-	}
-	waitRuns := func(n int) {
-		t.Helper()
-		r := c.server.rebuild
-		deadline := time.Now().Add(20 * time.Second)
-		timer := time.AfterFunc(20*time.Second, func() {
-			r.mu.Lock()
-			r.runsCond.Broadcast()
-			r.mu.Unlock()
-		})
-		defer timer.Stop()
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		for r.runs < n {
-			if time.Now().After(deadline) {
-				t.Fatalf("timed out waiting for %d rebuild runs (got %d)", n, r.runs)
-			}
-			r.runsCond.Wait()
-		}
-	}
-	// The watched file changes: the command runs, rewrites the
-	// interface file, and the completions change.
-	touch("# old_fn\n# new_fn\n")
-	waitRuns(1)
-	deadline := time.Now().Add(5 * time.Second)
-	for got := labels(); !got["new_fn"]; got = labels() {
-		if time.Now().After(deadline) {
-			t.Fatalf("after the rebuild, no completion new_fn")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	// A failing command keeps the last good state and reports its
-	// output, as a message and as a diagnostic of the triggering file.
-	touch("# old_fn\n# new_fn\n# fail\n")
-	waitRuns(2)
-	c.waitFor("an error message", func() bool {
-		for _, m := range c.messages {
-			if strings.Contains(m, "the schema is invalid") {
-				return true
-			}
-		}
-		return false
+	c := newClient(t, dir, clientOptions{})
+	c.open(main, "x = undefined\n")
+	c.waitDiagnostics(main, 1)
+
+	c.server.setExternalDiagnostics("host:a", map[string][]externalDiagnostic{
+		marker: {
+			{Line: 2, Col: 9, Source: "host", Message: "unknown bed count"},
+			{Message: "whole file", Severity: protocol.DiagnosticSeverityWarning},
+		},
+		main: {{Line: 1, Source: "host", Message: "from the host"}},
 	})
-	if got := labels(); !got["new_fn"] {
-		t.Errorf("after a failed rebuild, the last good state was lost")
+	diags := c.waitDiagnostics(marker, 2)
+	// Columns count code points: "three" begins at code point 9 of
+	// line 2, which is UTF-16 offset 9, after the emoji.
+	if d := diags[0]; d.Message != "unknown bed count" || d.Severity != protocol.DiagnosticSeverityError ||
+		d.Range.Start != (protocol.Position{Line: 1, Character: 9}) || d.Range.End != (protocol.Position{Line: 1, Character: 14}) {
+		t.Errorf("marker diagnostic = %+v", d)
 	}
-	schema := filepath.Join(dir, "schema.star")
-	diags := c.waitDiagnostics(schema, 1)
-	if !strings.Contains(diags[0].Message, "the schema is invalid") {
-		t.Errorf("diagnostic of schema.star: %q", diags[0].Message)
+	if d := diags[1]; d.Severity != protocol.DiagnosticSeverityWarning || d.Range != (protocol.Range{}) {
+		t.Errorf("whole-file diagnostic = %+v", d)
 	}
-	c.mu.Lock()
-	progress := strings.Join(c.progress, ",")
-	c.mu.Unlock()
-	if !strings.Contains(progress, "begin:Rebuilding") {
-		t.Errorf("no rebuild progress: %s", progress)
+	diags = c.waitDiagnostics(main, 2)
+	if !strings.Contains(diags[0].Message, "undefined") || diags[1].Message != "from the host" || diags[1].Range.End.Character != 13 {
+		t.Errorf("open file diagnostics = %+v", diags)
 	}
-	// A successful run clears the error.
-	touch("# old_fn\n# new_fn\n")
-	waitRuns(3)
-	c.waitDiagnostics(schema, 0)
+
+	// Closing a file keeps its external diagnostics.
+	c.conn.Notify(protocol.MethodTextDocumentDidClose, map[string]any{"textDocument": map[string]any{"uri": ide.PathToURI(main)}})
+	diags = c.waitDiagnostics(main, 1)
+	if diags[0].Message != "from the host" {
+		t.Errorf("closed file diagnostics = %+v", diags)
+	}
+
+	// Replacing them clears the files that have none now.
+	c.server.setExternalDiagnostics("host:a", map[string][]externalDiagnostic{
+		marker: {{Message: "only this"}},
+	})
+	c.waitDiagnostics(main, 0)
+	c.waitDiagnostics(marker, 1)
+	c.server.setExternalDiagnostics("host:a", nil)
+	c.waitDiagnostics(marker, 0)
 }
 
-func TestCheck(t *testing.T) {
+// TestInvalidDescription checks that an error in a static
+// description is a diagnostic of the files of its directory, which
+// get the default project.
+func TestInvalidDescription(t *testing.T) {
 	dir := tempDir(t)
 	writeFiles(t, dir, []archiveFile{
-		{"starlark-project.json", `{"version": 1, "packages": [{"root": ".", "exclude": ["vendor/**"]}]}`},
-		{"ok.star", "x: int = 1\n"},
-		{"bad.star", "load(\"//ok.star\", \"x\", \"nope\")\ny: str = x\n"},
-		{"vendor/v.star", "z = undefined\n"},
+		{"starlark.json", `{"version": 1, "packages": [{"root": "."}], "command": ["x"]}`},
+		{"a.star", "x: Mapping[str, int] = {}\n"},
 	})
-	errs, err := Check([]string{dir}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, e := range errs {
-		got = append(got, fmt.Sprintf("%s:%d: %s", filepath.Base(e.Pos.Filename()), e.Pos.Line, e.Msg))
-	}
-	want := []string{
-		`bad.star:1: module '//ok.star' does not contain symbol 'nope'`,
-		`bad.star:2: cannot assign type 'int' to 'y' of type 'str'`,
-	}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-	// A single file, and one outside any project.
-	errs, err = Check([]string{filepath.Join(dir, "vendor", "v.star")}, nil)
-	if err != nil || len(errs) != 1 {
-		t.Errorf("checking an excluded file: %v, %v", errs, err)
+	c := newClient(t, dir, clientOptions{})
+	a := filepath.Join(dir, "a.star")
+	c.open(a, "x: Mapping[str, int] = {}\n")
+	diags := c.waitDiagnostics(a, 1)
+	if msg := diags[0].Message; !strings.Contains(msg, "invalid project file") || !strings.Contains(msg, `unknown field "command"`) {
+		t.Errorf("got %q", msg)
 	}
 }
 
@@ -509,7 +441,7 @@ func TestCompletionEverywhere(t *testing.T) {
 		for off := 0; off <= len(content); off++ {
 			var items any
 			err := c.tryCall(protocol.MethodTextDocumentCompletion, map[string]any{
-				"textDocument": map[string]any{"uri": pathToURI(name)},
+				"textDocument": map[string]any{"uri": ide.PathToURI(name)},
 				"position":     map[string]any{"line": line, "character": char},
 			}, &items)
 			if err != nil {
@@ -529,8 +461,8 @@ func TestCompletionEverywhere(t *testing.T) {
 // them, belong to the project that maps a label (or a package root)
 // to their directory: their "//" labels resolve against that
 // directory, and a package rooted there gives them its predeclared
-// environment. This holds both in the server and in the check command
-// without -project.
+// environment. (TestCheckLabelDirOutsideProject of package
+// internal/ide checks the same in the check command.)
 func TestLabelDirOutsideProject(t *testing.T) {
 	dir := tempDir(t)
 	cache := tempDir(t) // outside the workspace; no project file above it
@@ -542,41 +474,16 @@ func TestLabelDirOutsideProject(t *testing.T) {
 		{"lib/other.stari", "class Other:\n    x: int\n"},
 	})
 	writeFiles(t, dir, []archiveFile{
-		{"starlark-project.json", fmt.Sprintf(`{"version": 1, "packages": [
+		{"starlark.json", fmt.Sprintf(`{"version": 1, "packages": [
 			{"root": ".", "labels": {"@std": %q, "@lib": %q}},
 			{"name": "@std", "root": %q, "predeclared": [{"files": "**/*.star", "interface": %q}]}
 		]}`, filepath.Join(cache, "std"), filepath.Join(cache, "lib"), filepath.Join(cache, "std"), filepath.Join(cache, "std", "env.stari"))},
 		{"main.star", "load(\"@std//names\", \"name\")\nload(\"@lib//helper\", \"helper\")\n\nx: str = name\ny: int = helper().x\n"},
 	})
 
-	errs, err := Check([]string{dir}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, e := range errs {
-		got = append(got, fmt.Sprintf("%s:%d: %s", filepath.Base(e.Pos.Filename()), e.Pos.Line, e.Msg))
-	}
-	// Only the deliberate error: no "undefined: Ctx", and //types.stari
-	// and //other.stari resolve in the cache directories.
-	want := []string{`main.star:4: cannot assign type '<def (c: Ctx, k: Literal["a", "b"]) -> str>' to 'x' of type 'str'`}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("check: got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-	// Checking the loaded file directly needs the project that maps
-	// it, which the check of main.star made known.
+	// Opening the file in the cache directory gives no diagnostics,
+	// once the workspace's project is known.
 	names := filepath.Join(cache, "std", "names.star")
-	sess := newSession()
-	snap := sess.snapshot()
-	if _, err := snap.Load(filepath.Join(dir, "main.star")); err != nil {
-		t.Fatal(err)
-	}
-	if p, _ := snap.Project(names); p.Path != filepath.Join(dir, "starlark-project.json") {
-		t.Errorf("project of %s = %q", names, p.Path)
-	}
-
-	// In the server, opening the file in the cache directory gives
-	// no diagnostics, once the workspace's project is known.
 	c := newClient(t, dir, clientOptions{})
 	main := filepath.Join(dir, "main.star")
 	c.open(main, "load(\"@std//names\", \"name\")\nload(\"@lib//helper\", \"helper\")\n\nx: str = name(None, \"a\")\n")

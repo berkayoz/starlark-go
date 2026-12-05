@@ -96,6 +96,53 @@ func TestCache(t *testing.T) {
 	}
 }
 
+// TestCacheContexts checks that two loaders sharing a cache, which
+// interpret the same file differently (as a language server does when
+// a file is loaded on behalf of files of two projects), get distinct
+// modules, and the same module where they agree.
+func TestCacheContexts(t *testing.T) {
+	files := map[string]string{
+		"ta/t.stari": "class Foo:\n    x: int\n",
+		"tb/t.stari": "class Foo:\n    x: int\n",
+		"lib.star":   `load("@t//t.stari", "Foo")` + "\ndef make(foo: Foo) -> Foo:\n    return foo\n",
+		"env.stari":  "y: int\n",
+		"plain.star": "z = 1\n",
+	}
+	cache := iface.NewCache()
+	loader := func(t string, envErr error) *iface.Loader {
+		l := memLoader(files)
+		l.Cache = cache
+		l.Resolve = func(from, module string) (string, error) {
+			return t + "/" + strings.TrimPrefix(module, "@t//"), nil
+		}
+		l.Env = func(name string) (*iface.Env, error) { return nil, envErr }
+		return l
+	}
+	a, b := loader("ta", nil), loader("tb", nil)
+	ma, mb := mustLoad(t, a, "lib.star"), mustLoad(t, b, "lib.star")
+	if ma == mb || ma.Key == mb.Key {
+		t.Errorf("lib.star in two contexts: same module")
+	}
+	if ma.Loads[0].Path != "ta/t.stari" || mb.Loads[0].Path != "tb/t.stari" {
+		t.Errorf("lib.star loads %s and %s", ma.Loads[0].Path, mb.Loads[0].Path)
+	}
+	if mustLoad(t, a, "plain.star") != mustLoad(t, b, "plain.star") {
+		t.Errorf("plain.star in two agreeing contexts: distinct modules")
+	}
+	// An error loading the environment is part of the module.
+	c := loader("ta", fmt.Errorf("no environment"))
+	mc, err := c.Load("plain.star")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mc == mustLoad(t, a, "plain.star") || len(mc.Errors()) != 1 {
+		t.Errorf("environment error: module shared, or errors %v", mc.Errors())
+	}
+	if m := mustLoad(t, a, "plain.star"); len(m.Errors()) != 0 {
+		t.Errorf("error of another loader's environment reported: %v", m.Errors())
+	}
+}
+
 // TestFileProgramLoader checks that a loader provides the static
 // types of loaded modules to starlark.FileProgramLoader.
 func TestFileProgramLoader(t *testing.T) {

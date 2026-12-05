@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Driver response",
+  "description": "The response of a host's driver to the Starlark language server: the description of the project at the request's root. Relative paths are relative to the request's root. See go.starlark.net/hostapi.",
+  "type": "object",
+  "required": [
+    "version",
+    "interfaceVersion",
+    "packages"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "description": "The format version.",
+      "const": 1
+    },
+    "interfaceVersion": {
+      "description": "The version of the interface-file language of the interface files the response names; one of the request's interfaceVersions.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "packages": {
+      "description": "The packages of the project: separate label namespaces. A file belongs to the package with the innermost root that contains it; a file outside every root but inside a label directory of a package belongs to that package, with \"//\" meaning the label directory. Files loaded on behalf of a file of the project are interpreted in it whenever one of its packages contains them.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/package"
+      }
+    },
+    "inputs": {
+      "description": "Globs of the files on which the response depends: a change to a matching file makes the server ask again. Relative to the request's root (they may begin with ../ segments), or absolute.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "diagnostics": {
+      "description": "Problems the host found while describing the project, such as an invalid marker file. The server publishes them on the files they name, open or not.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/diagnostic"
+      }
+    }
+  },
+  "$defs": {
+    "glob": {
+      "description": "A glob pattern of slash-separated relative paths: ** matches any number of path segments; *, ? and [...] match within a segment.",
+      "type": "string",
+      "minLength": 1,
+      "not": {
+        "pattern": "^/"
+      }
+    },
+    "package": {
+      "type": "object",
+      "required": [
+        "root"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The name of the package, for messages. By default, its root.",
+          "type": "string"
+        },
+        "root": {
+          "description": "The directory of the package's files.",
+          "type": "string",
+          "minLength": 1
+        },
+        "include": {
+          "description": "Globs, relative to the root, of the package's files, for project-wide operations. Default: [\"**/*.star\"].",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/glob"
+          }
+        },
+        "exclude": {
+          "description": "Globs, relative to the root, of files to leave out.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/glob"
+          }
+        },
+        "labels": {
+          "description": "Maps the repository of a load label, \"//\" or \"@name\", to a directory. \"//\" defaults to the root.",
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^(//|@[A-Za-z0-9_.+~-]+)$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "repoDefault": {
+          "description": "The file that a label naming only a repository, \"@name\", loads: a slash-separated path relative to the repository's directory, such as \"lib.star\". Without it, \"@name\" is an invalid label.",
+          "type": "string",
+          "minLength": 1,
+          "not": {
+            "pattern": "(^/|^\\.\\.?(/|$)|/\\.\\.?(/|$)|//|/$)"
+          }
+        },
+        "predeclared": {
+          "description": "The predeclared environments of the package's files: the first entry whose glob matches a file applies.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/predeclared"
+          }
+        },
+        "dialect": {
+          "$ref": "#/$defs/dialect"
+        }
+      }
+    },
+    "predeclared": {
+      "type": "object",
+      "required": [
+        "files",
+        "interface"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "$ref": "#/$defs/glob",
+          "description": "A glob, relative to the package root, of the files to which the environment applies."
+        },
+        "interface": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The interface file (.stari) whose declarations are predeclared."
+        }
+      }
+    },
+    "dialect": {
+      "description": "The Starlark dialect (syntax.FileOptions) of the package's files. Missing options have their defaults: typeSyntax and staticTypeCheck are true, the others false.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "set": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow the set built-in."
+        },
+        "while": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow while statements."
+        },
+        "topLevelControl": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow if, for and while statements at top level."
+        },
+        "globalReassign": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow the reassignment of top-level names."
+        },
+        "recursion": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow recursion."
+        },
+        "typeSyntax": {
+          "type": "boolean",
+          "default": true,
+          "description": "Allow type annotations."
+        },
+        "tolerateInvalidTypes": {
+          "type": "boolean",
+          "default": false,
+          "description": "Tolerate invalid type annotations."
+        },
+        "staticTypeCheck": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check annotated code statically."
+        },
+        "dynamicTypeCheck": {
+          "type": "boolean",
+          "default": false,
+          "description": "Check types at run time (has no effect on the server)."
+        },
+        "checkUntypedCalls": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also check the calls and field accesses of unannotated code."
+        }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "required": [
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string",
+          "description": "The file of the problem: relative to the request's root, or absolute. By default, the marker file."
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The 1-based line; 0 or absent means the whole file."
+        },
+        "col": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The 1-based column, counted in Unicode code points; 0 or absent means the whole line."
+        },
+        "severity": {
+          "enum": [
+            "error",
+            "warning",
+            "info"
+          ],
+          "default": "error",
+          "description": "The severity."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The message."
+        }
+      }
+    }
+  }
+}

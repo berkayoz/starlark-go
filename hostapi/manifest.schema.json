@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Starlark host manifest",
+  "description": "Registers a host (a program that embeds Starlark) with the Starlark language server: the marker files of its projects and its driver command. Installed as <name>.json in a manifest directory. See go.starlark.net/hostapi.",
+  "type": "object",
+  "required": [
+    "version",
+    "name",
+    "markers",
+    "command"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "description": "The format version.",
+      "const": 1
+    },
+    "name": {
+      "description": "The name of the host.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]*$"
+    },
+    "markers": {
+      "description": "The base names of the files that mark the root of a project of the host: plain file names, without separators or glob characters.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[^/\\\\*?\\[\\]{}]+$",
+        "not": {
+          "enum": [
+            ".",
+            ".."
+          ]
+        }
+      }
+    },
+    "command": {
+      "description": "The driver: the program and its arguments, run directly (not by a shell) in the project root. The program is an absolute file name, or a name looked up in PATH. Prefer a path that stays valid when the host is upgraded; if the program no longer exists, the server asks for the host's install command to be run again.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      },
+      "prefixItems": [
+        {
+          "type": "string",
+          "minLength": 1
+        }
+      ]
+    }
+  }
+}

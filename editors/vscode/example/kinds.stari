@@ -1,0 +1,4 @@
+"""The kinds of plants of the example."""
+
+type PlantKind = Literal["tomato", "basil", "mint"]
+"""A kind of plant."""

@@ -4,9 +4,11 @@
 
 // Package lsp implements a language server for Starlark, using the
 // static type system of package types, interface files (package
-// types/iface), and project files (package lsp/project). See
-// doc/lsp.md for its documentation, and cmd/starlark-lsp for the
-// program.
+// types/iface), and project descriptions (packages hostapi and
+// internal/workspace). It serves, over JSON-RPC, the features of
+// package internal/ide, computed over the snapshots of package
+// internal/session. See doc/lsp.md for its documentation, and
+// cmd/starlark-lsp for the program.
 package lsp // import "go.starlark.net/lsp"
 
 import (
@@ -22,8 +24,11 @@ import (
 	"sync"
 	"time"
 
+	"go.starlark.net/hostapi"
+	"go.starlark.net/internal/ide"
+	"go.starlark.net/internal/session"
+	"go.starlark.net/internal/workspace"
 	"go.starlark.net/lsp/internal/jsonrpc2"
-	"go.starlark.net/lsp/project"
 	"go.starlark.net/lsp/protocol"
 )
 
@@ -32,9 +37,10 @@ type Options struct {
 	// DiagnosticDelay is the delay after a change before diagnostics
 	// are computed and published. The default is 200ms.
 	DiagnosticDelay time.Duration
-	// RebuildDelay is the delay after a change to a watched file
-	// before the project's rebuild command runs. The default is 500ms.
-	RebuildDelay time.Duration
+	// HostQueryDelay is the delay after a change to the inputs of a
+	// host project before its driver is run again. The default is
+	// 500ms.
+	HostQueryDelay time.Duration
 	// Log, if non-nil, receives the server's log.
 	Log io.Writer
 }
@@ -42,7 +48,7 @@ type Options struct {
 // A server is a Starlark language server, connected to one client.
 type server struct {
 	conn    *jsonrpc2.Conn
-	session *lspSession
+	session *session.Session
 	opts    Options
 	logger  *log.Logger
 
@@ -57,12 +63,29 @@ type server struct {
 	watchKey    string // the watchers registered
 	watching    bool   // the client accepted the watchers
 
-	// rebuildShown holds the files whose rebuild errors were
-	// published while not open (see publishRebuildErrors).
-	rebuildShown map[string]bool
-	loaded       map[string]bool // project files whose files were loaded
+	// external holds the diagnostics that come from outside the
+	// checker, by origin and file name (see setExternalDiagnostics).
+	external map[string]map[string][]externalDiagnostic
+	// externalShown holds the files whose external diagnostics were
+	// published while not open.
+	externalShown map[string]bool
+	loaded        map[string]bool // keys of the projects whose files were loaded
 
-	rebuild *rebuilder
+	// Hosts (see views.go).
+	initHosts      []*hostapi.Manifest          // from initializationOptions.hosts
+	configHosts    []*hostapi.Manifest          // from the starlark.hosts setting
+	configHostsRaw string                       // its JSON
+	registryStamps map[string]session.FileStamp // manifest directories and files
+	reported       map[string]bool              // messages reported once
+
+	vmu         sync.Mutex
+	vcond       *sync.Cond // signalled when a view's state changes
+	views       map[session.ViewKey]*hostView
+	conflicts   map[string]string // root => conflict message (see noteConflict)
+	closed      bool              // no more queries
+	viewWG      sync.WaitGroup    // running queries
+	viewCtx     context.Context   // cancelled when the server stops
+	cancelViews context.CancelFunc
 }
 
 type serverState int
@@ -98,25 +121,32 @@ func Serve(ctx context.Context, r io.Reader, w io.Writer, opts *Options) error {
 func newServer(conn *jsonrpc2.Conn, opts *Options) *server {
 	s := &server{
 		conn:      conn,
-		session:   newSession(),
 		published: make(map[string]string),
 		loaded:    make(map[string]bool),
+		external:  make(map[string]map[string][]externalDiagnostic),
+		reported:  make(map[string]bool),
+		// The JSON of no starlark.hosts setting.
+		configHostsRaw: "null",
+		views:          make(map[session.ViewKey]*hostView),
+		conflicts:      make(map[string]string),
 	}
+	s.vcond = sync.NewCond(&s.vmu)
+	s.viewCtx, s.cancelViews = context.WithCancel(context.Background())
+	s.session = session.New(s.useView)
 	if opts != nil {
 		s.opts = *opts
 	}
 	if s.opts.DiagnosticDelay == 0 {
 		s.opts.DiagnosticDelay = 200 * time.Millisecond
 	}
-	if s.opts.RebuildDelay == 0 {
-		s.opts.RebuildDelay = 500 * time.Millisecond
+	if s.opts.HostQueryDelay == 0 {
+		s.opts.HostQueryDelay = 500 * time.Millisecond
 	}
 	logw := s.opts.Log
 	if logw == nil {
 		logw = io.Discard
 	}
 	s.logger = log.New(logw, "starlark-lsp: ", log.LstdFlags)
-	s.rebuild = newRebuilder(s)
 	return s
 }
 
@@ -126,6 +156,8 @@ var errExit = fmt.Errorf("exit")
 func (s *server) run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Stop the drivers, and wait for them.
+	defer s.closeViews()
 	err := s.conn.Run(ctx, func(ctx context.Context, req *jsonrpc2.Request, reply jsonrpc2.Replier) {
 		if req.Method == protocol.MethodExit {
 			cancel()
@@ -172,7 +204,6 @@ func (s *server) handle(ctx context.Context, req *jsonrpc2.Request, reply jsonrp
 		s.mu.Lock()
 		s.state = stateShutdown
 		s.mu.Unlock()
-		s.rebuild.stop()
 		reply(nil, nil)
 		return
 	}
@@ -190,7 +221,7 @@ func (s *server) handle(ctx context.Context, req *jsonrpc2.Request, reply jsonrp
 	}
 	// The request runs on the current snapshot, concurrently with
 	// later messages.
-	snap := s.session.snapshot()
+	snap := s.session.Snapshot()
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -207,18 +238,19 @@ func (s *server) handle(ctx context.Context, req *jsonrpc2.Request, reply jsonrp
 }
 
 // A requestHandler handles a request on a snapshot.
-type requestHandler func(s *server, ctx context.Context, snap *snapshot, params json.RawMessage) (any, error)
+type requestHandler func(s *server, ctx context.Context, snap *session.Snapshot, params json.RawMessage) (any, error)
 
-// handler adapts a typed handler.
-func handler[P any](f func(s *server, ctx context.Context, snap *snapshot, params *P) (any, error)) requestHandler {
-	return func(s *server, ctx context.Context, snap *snapshot, raw json.RawMessage) (any, error) {
+// handler adapts a feature of package ide, which it calls with the
+// options of the client's capabilities.
+func handler[P, R any](f func(ctx context.Context, snap *session.Snapshot, opts ide.Options, params *P) (R, error)) requestHandler {
+	return func(s *server, ctx context.Context, snap *session.Snapshot, raw json.RawMessage) (any, error) {
 		p := new(P)
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, p); err != nil {
 				return nil, jsonrpc2.Errorf(jsonrpc2.InvalidParams, "%v", err)
 			}
 		}
-		return f(s, ctx, snap, p)
+		return f(ctx, snap, s.ideOptions(), p)
 	}
 }
 
@@ -226,22 +258,22 @@ var requestHandlers map[string]requestHandler
 
 func init() {
 	requestHandlers = map[string]requestHandler{
-		protocol.MethodTextDocumentCompletion:           handler((*server).completion),
-		protocol.MethodTextDocumentHover:                handler((*server).hover),
-		protocol.MethodTextDocumentSignatureHelp:        handler((*server).signatureHelp),
-		protocol.MethodTextDocumentDefinition:           handler((*server).definition),
-		protocol.MethodTextDocumentTypeDefinition:       handler((*server).typeDefinition),
-		protocol.MethodTextDocumentReferences:           handler((*server).references),
-		protocol.MethodTextDocumentDocumentHighlight:    handler((*server).documentHighlight),
-		protocol.MethodTextDocumentPrepareRename:        handler((*server).prepareRename),
-		protocol.MethodTextDocumentRename:               handler((*server).rename),
-		protocol.MethodTextDocumentDocumentSymbol:       handler((*server).documentSymbol),
-		protocol.MethodWorkspaceSymbol:                  handler((*server).workspaceSymbol),
-		protocol.MethodTextDocumentPrepareCallHierarchy: handler((*server).prepareCallHierarchy),
-		protocol.MethodCallHierarchyIncomingCalls:       handler((*server).incomingCalls),
-		protocol.MethodCallHierarchyOutgoingCalls:       handler((*server).outgoingCalls),
-		protocol.MethodTextDocumentCodeAction:           handler((*server).codeAction),
-		protocol.MethodTextDocumentFormatting:           handler((*server).formatting),
+		protocol.MethodTextDocumentCompletion:           handler(ide.Completion),
+		protocol.MethodTextDocumentHover:                handler(ide.Hover),
+		protocol.MethodTextDocumentSignatureHelp:        handler(ide.SignatureHelp),
+		protocol.MethodTextDocumentDefinition:           handler(ide.Definition),
+		protocol.MethodTextDocumentTypeDefinition:       handler(ide.TypeDefinition),
+		protocol.MethodTextDocumentReferences:           handler(ide.References),
+		protocol.MethodTextDocumentDocumentHighlight:    handler(ide.DocumentHighlight),
+		protocol.MethodTextDocumentPrepareRename:        handler(ide.PrepareRename),
+		protocol.MethodTextDocumentRename:               handler(ide.Rename),
+		protocol.MethodTextDocumentDocumentSymbol:       handler(ide.DocumentSymbol),
+		protocol.MethodWorkspaceSymbol:                  handler(ide.WorkspaceSymbol),
+		protocol.MethodTextDocumentPrepareCallHierarchy: handler(ide.PrepareCallHierarchy),
+		protocol.MethodCallHierarchyIncomingCalls:       handler(ide.IncomingCalls),
+		protocol.MethodCallHierarchyOutgoingCalls:       handler(ide.OutgoingCalls),
+		protocol.MethodTextDocumentCodeAction:           handler(ide.CodeAction),
+		protocol.MethodTextDocumentFormatting:           handler(ide.Formatting),
 	}
 }
 
@@ -294,22 +326,36 @@ func (s *server) initialize(params *protocol.InitializeParams) (any, error) {
 
 	var folders []string
 	for _, f := range params.WorkspaceFolders {
-		if p := uriToPath(protocol.DocumentURI(f.URI)); p != "" {
+		if p := ide.URIToPath(protocol.DocumentURI(f.URI)); p != "" {
 			folders = append(folders, p)
 		}
 	}
 	if len(folders) == 0 && params.RootURI != nil {
-		if p := uriToPath(*params.RootURI); p != "" {
+		if p := ide.URIToPath(*params.RootURI); p != "" {
 			folders = append(folders, p)
 		}
 	}
+
+	var initOpts struct {
+		Hosts []json.RawMessage `json:"hosts"`
+	}
+	if params.InitializationOptions != nil {
+		if data, err := json.Marshal(params.InitializationOptions); err == nil {
+			if err := json.Unmarshal(data, &initOpts); err != nil {
+				s.reportOnce(protocol.MessageTypeWarning, fmt.Sprintf("starlark-lsp: invalid initializationOptions: %v", err))
+			}
+		}
+	}
+	initHosts := s.parseHosts("initializationOptions.hosts", initOpts.Hosts)
 
 	s.mu.Lock()
 	s.caps = c
 	s.folders = folders
 	s.state = stateInitialized
+	s.initHosts = initHosts
 	s.mu.Unlock()
-	s.session.Update(change{Folders: folders})
+	s.session.Update(session.Change{Folders: folders})
+	s.reloadRegistry()
 
 	encoding := protocol.PositionEncodingKindUTF16
 	if c.utf8 {
@@ -365,11 +411,11 @@ func (s *server) notify(ctx context.Context, method string, raw json.RawMessage)
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return err
 		}
-		name := uriToPath(p.TextDocument.URI)
+		name := ide.URIToPath(p.TextDocument.URI)
 		if name == "" {
 			return nil
 		}
-		s.session.Update(change{Overlays: map[string]*overlay{name: {Content: []byte(p.TextDocument.Text), Version: p.TextDocument.Version}}})
+		s.session.Update(session.Change{Overlays: map[string]*session.Overlay{name: {Content: []byte(p.TextDocument.Text), Version: p.TextDocument.Version}}})
 		s.refreshDisk()
 		s.changed()
 	case protocol.MethodTextDocumentDidChange:
@@ -377,12 +423,12 @@ func (s *server) notify(ctx context.Context, method string, raw json.RawMessage)
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return err
 		}
-		name := uriToPath(p.TextDocument.URI)
+		name := ide.URIToPath(p.TextDocument.URI)
 		if name == "" {
 			return nil
 		}
-		snap := s.session.snapshot()
-		o := snap.overlay(name)
+		snap := s.session.Snapshot()
+		o := snap.Overlay(name)
 		if o == nil {
 			return fmt.Errorf("change to %s, which is not open", name)
 		}
@@ -392,9 +438,9 @@ func (s *server) notify(ctx context.Context, method string, raw json.RawMessage)
 				content = []byte(ch.Text)
 				continue
 			}
-			m := newMapper(content, s.utf8())
-			start := m.offset(ch.Range.Start.Line, ch.Range.Start.Character)
-			end := m.offset(ch.Range.End.Line, ch.Range.End.Character)
+			m := ide.NewMapper(content, s.utf8())
+			start := m.Offset(ch.Range.Start.Line, ch.Range.Start.Character)
+			end := m.Offset(ch.Range.End.Line, ch.Range.End.Character)
 			if end < start {
 				return fmt.Errorf("invalid range in change to %s", name)
 			}
@@ -404,20 +450,20 @@ func (s *server) notify(ctx context.Context, method string, raw json.RawMessage)
 			next = append(next, content[end:]...)
 			content = next
 		}
-		s.session.Update(change{Overlays: map[string]*overlay{name: {Content: content, Version: p.TextDocument.Version}}})
+		s.session.Update(session.Change{Overlays: map[string]*session.Overlay{name: {Content: content, Version: p.TextDocument.Version}}})
 		s.changed()
 	case protocol.MethodTextDocumentDidClose:
 		var p protocol.DidCloseTextDocumentParams
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return err
 		}
-		name := uriToPath(p.TextDocument.URI)
+		name := ide.URIToPath(p.TextDocument.URI)
 		if name == "" {
 			return nil
 		}
-		s.session.Update(change{Overlays: map[string]*overlay{name: nil}})
-		if !statFile(name).exists {
-			s.session.forget(name) // never saved
+		s.session.Update(session.Change{Overlays: map[string]*session.Overlay{name: nil}})
+		if !session.Stat(name).Exists {
+			s.session.Forget(name) // never saved
 		}
 		s.clearDiagnostics(name)
 		s.changed()
@@ -439,7 +485,7 @@ func (s *server) notify(ctx context.Context, method string, raw json.RawMessage)
 		s.mu.Lock()
 		folders := append([]string(nil), s.folders...)
 		for _, f := range p.Event.Removed {
-			name := uriToPath(protocol.DocumentURI(f.URI))
+			name := ide.URIToPath(protocol.DocumentURI(f.URI))
 			for i, g := range folders {
 				if g == name {
 					folders = append(folders[:i], folders[i+1:]...)
@@ -448,13 +494,13 @@ func (s *server) notify(ctx context.Context, method string, raw json.RawMessage)
 			}
 		}
 		for _, f := range p.Event.Added {
-			if name := uriToPath(protocol.DocumentURI(f.URI)); name != "" {
+			if name := ide.URIToPath(protocol.DocumentURI(f.URI)); name != "" {
 				folders = append(folders, name)
 			}
 		}
 		s.folders = folders
 		s.mu.Unlock()
-		s.session.Update(change{Folders: folders})
+		s.session.Update(session.Change{Folders: folders})
 		go s.loadWorkspace()
 		s.changed()
 	case protocol.MethodWorkspaceDidChangeConfiguration:
@@ -473,6 +519,17 @@ func (s *server) capabilities() clientCaps {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.caps
+}
+
+// ideOptions returns the options of the features for the client.
+func (s *server) ideOptions() ide.Options {
+	c := s.capabilities()
+	return ide.Options{
+		UTF8:                c.utf8,
+		Markdown:            c.markdown,
+		HierarchicalSymbols: c.hierarchicalSyms,
+		ChangeAnnotations:   c.changeAnnotations,
+	}
 }
 
 // afterInitialized runs after the initialized notification: it
@@ -498,81 +555,54 @@ func (s *server) fetchConfiguration() {
 		return
 	}
 	var cfg struct {
-		DiagnosticDelay *int `json:"diagnosticDelay"` // milliseconds
-		RebuildDelay    *int `json:"rebuildDelay"`    // milliseconds
+		DiagnosticDelay *int              `json:"diagnosticDelay"` // milliseconds
+		HostQueryDelay  *int              `json:"hostQueryDelay"`  // milliseconds
+		Hosts           []json.RawMessage `json:"hosts"`
 	}
-	if json.Unmarshal(res[0], &cfg) != nil {
+	if err := json.Unmarshal(res[0], &cfg); err != nil {
+		s.reportOnce(protocol.MessageTypeWarning, fmt.Sprintf("starlark-lsp: invalid settings: %v", err))
 		return
 	}
+	hostsRaw, _ := json.Marshal(cfg.Hosts)
 	s.mu.Lock()
 	if cfg.DiagnosticDelay != nil && *cfg.DiagnosticDelay >= 0 {
 		s.opts.DiagnosticDelay = time.Duration(*cfg.DiagnosticDelay) * time.Millisecond
 	}
-	if cfg.RebuildDelay != nil && *cfg.RebuildDelay >= 0 {
-		s.opts.RebuildDelay = time.Duration(*cfg.RebuildDelay) * time.Millisecond
+	if cfg.HostQueryDelay != nil && *cfg.HostQueryDelay >= 0 {
+		s.opts.HostQueryDelay = time.Duration(*cfg.HostQueryDelay) * time.Millisecond
 	}
+	hostsChanged := string(hostsRaw) != s.configHostsRaw
+	s.configHostsRaw = string(hostsRaw)
 	s.mu.Unlock()
-}
-
-// projects returns the project files of the workspace folders and of
-// the open files, in order.
-func (s *server) projects(snap *snapshot) []*project.File {
-	seen := make(map[string]bool)
-	var projs []*project.File
-	add := func(p *project.File) {
-		if p == nil {
-			return
-		}
-		key := p.Path
-		if key == "" {
-			key = "default:" + p.Dir
-		}
-		if !seen[key] {
-			seen[key] = true
-			projs = append(projs, p)
-		}
+	if hostsChanged {
+		hosts := s.parseHosts("starlark.hosts", cfg.Hosts)
+		s.mu.Lock()
+		s.configHosts = hosts
+		s.mu.Unlock()
+		s.reloadRegistry()
+		go s.loadWorkspace()
 	}
-	for _, dir := range snap.Folders() {
-		for _, name := range findProjectFiles(snap, dir) {
-			if p, err := snap.projectOfDir(filepath.Dir(name)); err == nil {
-				add(p)
-			}
-		}
-		if p, err := snap.projectOfDir(dir); err == nil {
-			add(p)
-		}
-	}
-	for _, name := range snap.OpenFiles() {
-		if p, err := snap.Project(name); err == nil && p.Path != "" {
-			add(p)
-		}
-	}
-	return projs
 }
 
 // loadWorkspace loads the files of the workspace's projects that have
 // not been loaded yet, with progress, so that later requests are
 // fast, and registers the file watchers.
 func (s *server) loadWorkspace() {
-	snap := s.session.snapshot()
-	projs := s.projects(snap)
+	snap := s.session.Snapshot()
+	projs := snap.WorkspaceProjects()
 	s.registerWatchers(snap, projs)
 	for _, p := range projs {
-		key := p.Path
-		if key == "" {
-			key = p.Dir
-		}
 		s.mu.Lock()
-		done := s.loaded[key]
-		s.loaded[key] = true
+		done := s.loaded[p.Key]
+		s.loaded[p.Key] = true
 		s.mu.Unlock()
 		if done {
 			continue
 		}
 		s.withProgress("Loading "+displayName(p), func(report func(msg string, pct uint32)) {
-			files, err := p.ListFiles(snap.lister)
+			files, err := snap.ProjectFiles(p)
 			if err != nil {
-				s.logf("listing files of %s: %v", p.Path, err)
+				s.logf("listing files of %s: %v", p.Key, err)
 			}
 			for i, name := range files {
 				if i%20 == 0 {
@@ -585,11 +615,14 @@ func (s *server) loadWorkspace() {
 	s.changed()
 }
 
-func displayName(p *project.File) string {
-	if p.Path == "" {
-		return p.Dir
+// displayName returns the name of a project in progress reports: its
+// description file and the name of its directory, or the directory of
+// a default project.
+func displayName(p *workspace.Project) string {
+	if p.File == "" {
+		return p.Root
 	}
-	return filepath.Base(filepath.Dir(p.Path)) + "/" + project.FileName
+	return filepath.Base(filepath.Dir(p.File)) + "/" + filepath.Base(p.File)
 }
 
 // withProgress runs f, reporting work-done progress to the client if
@@ -624,9 +657,10 @@ func (s *server) withProgress(title string, f func(report func(msg string, pct u
 // filesChanged handles changes to files on disk.
 func (s *server) filesChanged(changes []protocol.FileEvent) {
 	var names, dirs []string
-	projectChanged := false
+	projectChanged, registryChanged := false, false
+	reg := s.session.Snapshot().Registry()
 	for _, c := range changes {
-		name := uriToPath(c.URI)
+		name := ide.URIToPath(c.URI)
 		if name == "" {
 			continue
 		}
@@ -636,18 +670,26 @@ func (s *server) filesChanged(changes []protocol.FileEvent) {
 			// listing of its directory.
 			dirs = append(dirs, filepath.Dir(name), name)
 		}
-		if filepath.Base(name) == project.FileName {
+		if base := filepath.Base(name); base == hostapi.StaticFileName || reg.IsMarker(base) {
 			projectChanged = true
+		}
+		if inManifestDir(reg, name) {
+			registryChanged = true
 		}
 	}
 	if len(names) == 0 {
 		return
 	}
-	old := s.session.snapshot()
-	snap := s.session.Update(change{Disk: names, Dirs: dirs})
+	if registryChanged {
+		s.reloadRegistry()
+	}
+	for _, v := range s.viewsAffected(names) {
+		s.invalidate(v)
+	}
+	snap := s.session.Update(session.Change{Disk: names, Dirs: dirs})
 	for _, name := range names {
-		if snap.overlay(name) == nil && !statFile(name).exists {
-			s.session.forget(name)
+		if snap.Overlay(name) == nil && !session.Stat(name).Exists {
+			s.session.Forget(name)
 		}
 	}
 	if projectChanged {
@@ -658,16 +700,6 @@ func (s *server) filesChanged(changes []protocol.FileEvent) {
 		s.mu.Unlock()
 		go s.loadWorkspace()
 	}
-	// Run the rebuild commands of the projects that watch the files.
-	for _, p := range s.projects(old) {
-		for _, name := range names {
-			if p.MatchWatch(name) {
-				s.rebuild.trigger(p, name)
-				break
-			}
-		}
-	}
-	_ = snap
 	s.changed()
 }
 
@@ -681,15 +713,28 @@ func (s *server) changed() {
 	s.diagTimer = time.AfterFunc(s.opts.DiagnosticDelay, s.diagnose)
 }
 
-// registerWatchers registers the watched files with the client.
-func (s *server) registerWatchers(snap *snapshot, projs []*project.File) {
+// registerWatchers registers the watched files with the client: the
+// static description files and the marker files of the hosts, the
+// Starlark and interface files, the input globs of the projects (see
+// [workspace.Project.WatchPatterns]), the directories outside the
+// workspace folders that hold their label directories and
+// environments, and the manifest directories.
+func (s *server) registerWatchers(snap *session.Snapshot, projs []*workspace.Project) {
 	caps := s.capabilities()
 	if !caps.dynamicWatch {
 		return
 	}
-	globs := []string{"**/" + project.FileName, "**/*.stari", "**/*.star"}
+	globs := []string{"**/" + hostapi.StaticFileName, "**/*.stari", "**/*.star"}
+	for _, mk := range snap.Registry().Markers() {
+		globs = append(globs, "**/"+mk)
+	}
 	type rel struct{ base, pattern string }
 	var rels []rel
+	if reg := snap.Registry(); reg != nil {
+		for _, dir := range reg.Dirs {
+			rels = append(rels, rel{dir, "*.json"})
+		}
+	}
 	dirs := make(map[string]bool)
 	for _, p := range projs {
 		for _, w := range p.WatchPatterns() {
@@ -732,7 +777,7 @@ func (s *server) registerWatchers(snap *snapshot, projs []*project.File) {
 	for _, r := range rels {
 		var gp protocol.GlobPattern
 		if caps.relativePatterns {
-			gp.Value = protocol.RelativePattern{BaseURI: protocol.Or_WorkspaceFolder_URI{Value: protocol.URI(pathToURI(r.base))}, Pattern: protocol.Pattern(r.pattern)}
+			gp.Value = protocol.RelativePattern{BaseURI: protocol.Or_WorkspaceFolder_URI{Value: protocol.URI(ide.PathToURI(r.base))}, Pattern: protocol.Pattern(r.pattern)}
 		} else {
 			gp.Value = protocol.Pattern(filepath.ToSlash(r.base) + "/" + r.pattern)
 		}
@@ -772,29 +817,32 @@ func (s *server) registerWatchers(snap *snapshot, projs []*project.File) {
 	s.mu.Unlock()
 }
 
-// refreshDisk checks whether the directories listed (see index.go)
-// and, if the client does not report changes to files, the files read
-// from disk have changed. It is called on events after which stale
+// refreshDisk checks whether the manifests, the inputs of the host
+// views (see checkViews), the directories listed (see
+// session.Snapshot.StaleDirs) and, if the client does not report
+// changes to files, the files read from disk have changed. It is called on events after which stale
 // contents would be noticed: when a file is opened or saved, and
 // before requests about the whole workspace.
 func (s *server) refreshDisk() {
 	s.mu.Lock()
 	watching := s.watching
 	s.mu.Unlock()
-	snap := s.session.snapshot()
-	if dirs := snap.staleDirs(); len(dirs) > 0 {
-		s.session.Update(change{Dirs: dirs})
+	s.checkRegistry()
+	s.checkViews(watching)
+	snap := s.session.Snapshot()
+	if dirs := snap.StaleDirs(); len(dirs) > 0 {
+		s.session.Update(session.Change{Dirs: dirs})
 	}
 	if watching {
 		return
 	}
-	names := snap.staleDisk()
+	names := snap.StaleDisk()
 	if len(names) == 0 {
 		return
 	}
 	var changes []protocol.FileEvent
 	for _, name := range names {
-		changes = append(changes, protocol.FileEvent{URI: pathToURI(name), Type: protocol.FileChangeTypeChanged})
+		changes = append(changes, protocol.FileEvent{URI: ide.PathToURI(name), Type: protocol.FileChangeTypeChanged})
 	}
 	s.filesChanged(changes)
 }

@@ -8,8 +8,11 @@ three things, which this checklist does:
 - real file watching and VS Code's own handling of diagnostics and edits;
 - Windows paths.
 
-It uses the example workspace in [`example/`](example). Run it on Linux or
-macOS, and on Windows (natively, not in WSL). Each step says what you should
+It uses the example workspace in [`example/`](example), a project with a
+static description (`starlark.json`), and the example host in
+[`example-host/`](example-host), a host program and a sample project of it
+(see [A host project](#a-host-project)). Run it on Linux or macOS, and on
+Windows (natively, not in WSL). Each step says what you should
 see. If you see anything else, note the step and the "Starlark" output
 channel's log (set `starlark.trace.server` to `messages` for the protocol
 traffic).
@@ -28,15 +31,20 @@ traffic).
    which was written by hand, matches `package.json`. If it fails, run
    `npm install` and commit the new lock file.
 3. Open this folder in VS Code and press F5. An "Extension Development Host"
-   window opens. In it:
-   - set `starlark.server.path` to the absolute path of the binary from
+   window opens. (Or install the extension as a package: run
+   `npx @vscode/vsce package` in this folder, which writes
+   `starlark-lsp-‹version›.vsix`, then "Extensions: Install from VSIX..."
+   in VS Code. A `.vsix` in this folder may be older than `package.json`;
+   package it again after changing `package.json`, since the settings'
+   declarations, such as their scope, are part of the package.) In it:
+   - set `starlark.server.path`, in your user settings (it can't be set
+     in a workspace's settings), to the absolute path of the binary from
      step 1;
    - open the `example` folder (File > Open Folder).
 
    On Windows, also copy `example` to a path with a space and a non-ASCII
    letter, such as `C:\Users\you\My Gärten\example`, open that copy, and
    repeat the checklist there.
-4. Go must be on the PATH: the example's rebuild command is `go run gen.go`.
 
 ## Checklist
 
@@ -44,7 +52,7 @@ traffic).
 
 - [ ] Open `main.star`. The status bar shows the language "Starlark", and
       the "Starlark" output channel shows no errors.
-- [ ] A progress notification "Loading …/starlark-project.json" appears
+- [ ] A progress notification "Loading …/starlark.json" appears
       briefly, then the Problems panel is empty.
 
 ### Diagnostics
@@ -97,7 +105,7 @@ traffic).
 
 - [ ] F12 on `total_spacing` opens `garden/util.star` at its `def`.
 - [ ] F12 on `plant` opens `env.stari` at its `def`. F12 on `PlantKind` in
-      `env.stari` opens `generated/kinds.stari`.
+      `env.stari` opens `kinds.stari`.
 - [ ] Right-click `beds` on the `first = …` line and choose "Go to Type
       Definition". It opens `env.stari` at `class Plant`.
 - [ ] Shift+F12 on `total_spacing` lists three references: the `def`, the
@@ -135,19 +143,21 @@ traffic).
       change `names` to return `list[int]`. The diagnostics of `main.star`
       update without reopening it. Revert.
 
-### The rebuild command
+### The static description
 
-- [ ] Add a line `carrot` to `plants.txt` and save it. A "Rebuilding"
-      progress notification appears. Afterwards, `generated/kinds.stari`
-      lists carrot, and completion between the quotes of `kind = ""`
-      offers `carrot`.
-- [ ] Add a line `fail` and save it. An error notification says the rebuild
-      command failed, with "plants.txt: invalid plant list". The Problems
-      panel shows the error on `plants.txt`, even though it isn't open, and
-      completion still offers `carrot`.
-- [ ] Remove `fail` and save it. The error disappears from the Problems
-      panel.
-- [ ] Remove `carrot` and save it, to restore the example.
+- [ ] Add `"carrot"` to the literal in `kinds.stari` and save it. Completion
+      between the quotes of `kind = ""` in `main.star` offers `carrot`.
+- [ ] In `starlark.json`, add an unknown property, such as `"extra": 1`, and
+      save it. `main.star` shows an error at its top, "invalid project
+      file: …", naming the unknown field `extra`. Remove it and save, and
+      the error goes away.
+- [ ] Add `"command": ["echo"]` to `starlark.json` and save it. It is
+      an unknown field, reported the same way: a static description can't
+      name a program. Remove it.
+- [ ] Add `"starlark.hosts": []` to the workspace's settings
+      (`.vscode/settings.json`). VS Code greys it out: the setting can be
+      set only in user settings. Remove it.
+- [ ] Undo the change to `kinds.stari`, to restore the example.
 
 ### Positions with non-ASCII text
 
@@ -176,3 +186,71 @@ traffic).
 - [ ] Open `main.star` from a path that differs only in the drive letter's
       case (for example, open the folder as `c:\…` from a terminal with
       `code c:\…`). The features above work.
+
+## A host project
+
+This part needs nothing but Go. The example host, `example-host`, marks
+its projects with `garden.json`, which lists kinds of plants; its driver
+writes interface files derived from that list into your cache directory
+(`~/.cache/starlark-example-host` on Linux, `~/Library/Caches/…` on macOS,
+`%LocalAppData%\starlark-example-host` on Windows).
+
+1. Install the host, from the root of the repository:
+
+   ```sh
+   go install ./editors/vscode/example-host
+   example-host install
+   ```
+
+   `go install` puts the program in `$(go env GOPATH)/bin`, which should be
+   on your PATH; `install` writes its manifest, naming the program, and
+   prints where (`~/.config/starlark/hosts/garden.json` on Linux).
+2. Run `starlark-lsp hosts`. It lists the host `garden`, with the marker
+   `garden.json` and the command `…/example-host driver`.
+3. Run `starlark-lsp check editors/vscode/example-host/project`. It prints
+   nothing and exits with status 0.
+4. In the Extension Development Host window, open the folder
+   `editors/vscode/example-host/project` (File > Open Folder).
+
+### Checklist
+
+- [ ] Open `main.star`. A progress notification "Querying garden"
+      appears briefly, then "Loading project/garden.json", and the
+      Problems panel is empty.
+- [ ] Hover over `plant`. You see `def plant(name: str, kind: PlantKind)
+      -> Plant` and "Returns a new plant.", with the docs of its
+      parameters.
+- [ ] F12 on `plant` opens `env.stari` in the cache directory. It has no
+      problems. F12 on `PlantKind` in it opens `kinds.stari`, beside it.
+      Close both.
+- [ ] Between the quotes of `plant("t1", "tomato")`, delete `tomato` and
+      press Ctrl+Space. You see `basil`, `mint` and `tomato`. Undo.
+- [ ] In `garden.json`, add `"carrot"` to the list and save it. "Querying
+      garden" appears again. Completion between the quotes now also offers
+      `carrot`.
+- [ ] Remove `"basil"` from the list and save. Within a second,
+      `favourite: PlantKind = "basil"` in `main.star` is underlined:
+      "cannot assign type 'Literal["basil"]' to 'favourite' …". Put it
+      back and save, and the error goes away.
+- [ ] Replace the contents of `garden.json` by `{"kind": []}` and save. An
+      error on `garden.json` and a message say that the driver failed:
+      "garden.json: json: unknown field "kind"". The features of
+      `main.star` still work, with the last good description. Undo and
+      save, and the error goes away.
+- [ ] Replace them by `{}` and save. `garden.json` shows a warning, "no
+      kinds of plants: any string is a kind", and `PlantKind` is `str`.
+      Undo and save.
+- [ ] Move the program away: `mv $(go env GOPATH)/bin/example-host /tmp/`
+      (on Windows, move `example-host.exe` to another folder). Edit and save
+      `garden.json`. An error on `garden.json` and a message say "driver
+      program … does not exist; it is named by the manifest …/garden.json;
+      run the host's install command again". Move the program back, and
+      save `garden.json` again. The error goes away.
+- [ ] Open `beds/util.star`. Hover over `Plant`: it is the record of
+      `env.stari`. Shift+F12 on `name` in `p.name` lists its declaration in
+      `env.stari` and its use.
+- [ ] Nothing was written into the project: `git status` shows no new
+      files under `editors/vscode/example-host/project`.
+
+When you are done, run `example-host uninstall`, which removes the
+manifest, and delete the cache directory.

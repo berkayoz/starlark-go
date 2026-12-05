@@ -1,0 +1,32 @@
+Two projects, a and b, map the label @t to different directories of
+identical interface files, so their two Foo types are distinct. a
+loads b/lib.star through the label @b. A file loaded on behalf of a
+file of a is interpreted in project a (its @t is a's), so a's calls of
+b's functions check; opened itself, b/lib.star is interpreted in its
+own project b. References are sought in the context of the file of
+the request.
+
+-- a/starlark.json --
+{"version": 1, "packages": [{"root": ".", "labels": {"@b": "../b", "@t": "../ta"}}]}
+-- b/starlark.json --
+{"version": 1, "packages": [{"root": ".", "labels": {"@t": "../tb"}}]}
+-- ta/t.stari --
+class Foo:
+    x: int
+-- tb/t.stari --
+class Foo:
+    x: int
+-- a/main.star --
+load("@b//lib.star", "make")
+load("@t//t.stari", "Foo")
+
+def f(foo: Foo) -> int:
+    ma‸ke(foo) #@ def: b/lib.star:3:5
+    #@ hover: (foo: Foo) -> Foo
+    return foo.‸x #@ refs: ta/t.stari:2:5, a/main.star:7:16, b/lib.star:4:15
+-- b/lib.star --
+load("@t//t.stari", "Foo")
+
+def make(foo: Foo) -> Foo:
+    print(foo.‸x) #@ refs: tb/t.stari:2:5, b/lib.star:4:15
+    return foo

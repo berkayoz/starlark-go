@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "packages": [
+    {
+      "root": ".",
+      "predeclared": [{"files": "**/*.star", "interface": "env.stari"}]
+    }
+  ]
+}

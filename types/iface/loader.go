@@ -239,8 +239,9 @@ func (l *Loader) loadContent(name string, content []byte, stack *loadStack) *Mod
 	opts := l.options(name)
 
 	// The key of the module depends on its file name (which appears
-	// in positions), its contents, its options, its environment, and
-	// the keys of its dependencies.
+	// in positions), its contents, its options, its environment (or
+	// the error loading it), and the keys of its dependencies, or the
+	// errors resolving them.
 	h := sha256.New()
 	fmt.Fprintf(h, "%q\n%x\n%s\n", name, sha256.Sum256(content), optionsKey(opts))
 
@@ -257,6 +258,11 @@ func (l *Loader) loadContent(name string, content []byte, stack *loadStack) *Mod
 	}
 	if env != nil {
 		fmt.Fprintf(h, "env %s\n", env.key)
+	}
+	if envErr != nil {
+		// The error is reported in the module, so loaders whose
+		// environments differ only by an error must not share it.
+		fmt.Fprintf(h, "env error %q\n", envErr)
 	}
 	results := make([]*LoadResult, len(loads))
 	for i, module := range loads {

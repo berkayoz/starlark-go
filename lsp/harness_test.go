@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"go.starlark.net/internal/ide"
 	"go.starlark.net/lsp/internal/jsonrpc2"
 	"go.starlark.net/lsp/protocol"
 )
@@ -77,6 +78,10 @@ type client struct {
 	messages    []string
 	config      map[string]any
 	requests    []string // methods of server-to-client requests
+
+	closeOnce sync.Once
+	closed    bool // the server stopped within the time allowed
+	closeFn   func() bool
 }
 
 type notification struct {
@@ -93,6 +98,7 @@ type clientOptions struct {
 	watch      bool
 	noMarkdown bool
 	serverOpts *Options
+	initOpts   map[string]any // initializationOptions
 }
 
 // newClient starts a server and connects a client to it, and
@@ -102,7 +108,7 @@ func newClient(t testing.TB, root string, opts clientOptions) *client {
 	s2cR, s2cW := io.Pipe()
 	sopts := opts.serverOpts
 	if sopts == nil {
-		sopts = &Options{DiagnosticDelay: 5 * time.Millisecond, RebuildDelay: 20 * time.Millisecond}
+		sopts = &Options{DiagnosticDelay: 5 * time.Millisecond, HostQueryDelay: 10 * time.Millisecond}
 		if os.Getenv("STARLARK_LSP_TEST_LOG") != "" {
 			sopts.Log = os.Stderr
 		}
@@ -124,18 +130,22 @@ func newClient(t testing.TB, root string, opts clientOptions) *client {
 	c.cond = sync.NewCond(&c.mu)
 	c.conn = jsonrpc2.NewConn(s2cR, c2sW)
 	go c.conn.Run(context.Background(), c.handle)
-	t.Cleanup(func() {
+	c.closeFn = func() bool {
 		ctx, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel2()
 		c.conn.Call(ctx, protocol.MethodShutdown, nil, nil)
 		c.conn.Notify(protocol.MethodExit, nil)
 		c2sW.Close()
+		ok := true
 		select {
 		case <-done:
-		case <-time.After(2 * time.Second):
+		case <-time.After(5 * time.Second):
+			ok = false
 		}
 		cancel()
-	})
+		return ok
+	}
+	t.Cleanup(func() { c.close() })
 
 	caps := map[string]any{
 		"general": map[string]any{"positionEncodings": encodings(opts.utf8)},
@@ -164,20 +174,31 @@ func newClient(t testing.TB, root string, opts clientOptions) *client {
 	}
 	var wf []map[string]any
 	for _, f := range folders {
-		wf = append(wf, map[string]any{"uri": pathToURI(f), "name": filepath.Base(f)})
+		wf = append(wf, map[string]any{"uri": ide.PathToURI(f), "name": filepath.Base(f)})
 	}
 	var res protocol.InitializeResult
-	c.call(protocol.MethodInitialize, map[string]any{
+	params := map[string]any{
 		"processId":        nil,
-		"rootUri":          pathToURI(root),
+		"rootUri":          ide.PathToURI(root),
 		"capabilities":     caps,
 		"workspaceFolders": wf,
-	}, &res)
+	}
+	if opts.initOpts != nil {
+		params["initializationOptions"] = opts.initOpts
+	}
+	c.call(protocol.MethodInitialize, params, &res)
 	if opts.utf8 && res.Capabilities.PositionEncoding != protocol.PositionEncodingKindUTF8 {
 		t.Fatalf("server chose encoding %q, want utf-8", res.Capabilities.PositionEncoding)
 	}
 	c.conn.Notify(protocol.MethodInitialized, map[string]any{})
 	return c
+}
+
+// close shuts the server down, and reports whether it stopped in
+// time.
+func (c *client) close() bool {
+	c.closeOnce.Do(func() { c.closed = c.closeFn() })
+	return c.closed
 }
 
 func encodings(utf8 bool) []string {
@@ -204,7 +225,7 @@ func (c *client) handle(ctx context.Context, req *jsonrpc2.Request, reply jsonrp
 		case protocol.MethodTextDocumentPublishDiagnostics:
 			var p protocol.PublishDiagnosticsParams
 			json.Unmarshal(req.Params, &p)
-			name := uriToPath(p.URI)
+			name := ide.URIToPath(p.URI)
 			c.diags[name] = p.Diagnostics
 			c.diagVersion[name]++
 		case protocol.MethodProgress:
@@ -289,14 +310,14 @@ func (c *client) tryCall(method string, params, result any) error {
 // open opens a file in the editor.
 func (c *client) open(name string, content string) {
 	c.conn.Notify(protocol.MethodTextDocumentDidOpen, map[string]any{
-		"textDocument": map[string]any{"uri": pathToURI(name), "languageId": "starlark", "version": 1, "text": content},
+		"textDocument": map[string]any{"uri": ide.PathToURI(name), "languageId": "starlark", "version": 1, "text": content},
 	})
 }
 
 // change replaces the whole content of an open file.
 func (c *client) change(name string, version int, content string) {
 	c.conn.Notify(protocol.MethodTextDocumentDidChange, map[string]any{
-		"textDocument":   map[string]any{"uri": pathToURI(name), "version": version},
+		"textDocument":   map[string]any{"uri": ide.PathToURI(name), "version": version},
 		"contentChanges": []any{map[string]any{"text": content}},
 	})
 }

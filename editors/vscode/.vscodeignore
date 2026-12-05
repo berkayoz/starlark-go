@@ -2,3 +2,4 @@ example/**
 TESTING.md
 *.vsix
 .gitignore
+example-host/**
