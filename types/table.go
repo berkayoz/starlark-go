@@ -54,6 +54,8 @@ type Table struct {
 	usesTypeSyntax map[*resolve.Function]bool
 	// types of cast expressions.
 	castTypes map[*syntax.CastExpr]Type
+	// expected types of expressions (see expect.go).
+	expected map[syntax.Expr]Type
 
 	errors []tableError
 }
@@ -72,6 +74,7 @@ func newTable() *Table {
 		funcTypes:      make(map[*resolve.Function]*GeneralCallable),
 		usesTypeSyntax: make(map[*resolve.Function]bool),
 		castTypes:      make(map[*syntax.CastExpr]Type),
+		expected:       make(map[syntax.Expr]Type),
 	}
 }
 
@@ -201,6 +204,18 @@ func (t *Table) resultType(fn *resolve.Function) Type {
 	}
 	return Any
 }
+
+// ExpectedType returns the type that the checker expected of the
+// expression e, because of its context, or nil if none: for example,
+// the declared type of the variable to which it is assigned, the type
+// of the parameter to which it is passed, or, for the element of a
+// list literal, the element type expected of the list. For a dict
+// literal expected to have a dict shape, the expected type of each
+// value is the type of its key. Expected types are recorded only for
+// the expressions of checked code (see [Check]).
+func (t *Table) ExpectedType(e syntax.Expr) Type { return t.expected[e] }
+
+func (t *Table) setExpected(e syntax.Expr, typ Type) { t.expected[e] = typ }
 
 // CastType returns the type of a cast expression.
 func (t *Table) CastType(e *syntax.CastExpr) Type { return t.castTypes[e] }

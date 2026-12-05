@@ -1,0 +1,485 @@
+// Copyright 2026 The Bazel Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package types
+
+import (
+	"fmt"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
+
+	"go.starlark.net/syntax"
+)
+
+// A RecordField describes a field of a [Record].
+type RecordField struct {
+	// Name is the name of the field. A name that is not an
+	// identifier (such as "a-b") is accessible only as a constant
+	// key, x["a-b"], of an indexable record, and as a key of its
+	// dict shape.
+	Name string
+
+	// Type is the read type of the field: the type of x.f, and of
+	// x["f"] if the record is indexable. It must not be nil.
+	Type Type
+
+	// AssignType, if not nil, is the type of the values accepted by
+	// x.f = v and x["f"] = v, if it differs from Type. For example, a
+	// field that reads as Probe | None may accept
+	// Probe | ProbeDict | None, if the application converts a dict.
+	AssignType Type
+
+	// Doc is the field's doc string.
+	Doc string
+
+	// Required reports whether the field must be supplied when the
+	// record is constructed.
+	Required bool
+
+	// ReadOnly reports whether the field cannot be assigned
+	// (x.f = v and x["f"] = v are errors). The field may still be
+	// supplied when the record is constructed.
+	ReadOnly bool
+
+	// Method reports whether the field is a method: a read-only
+	// field (whose type is usually callable) that is not a
+	// parameter of the constructor and not a key of an indexable
+	// record.
+	Method bool
+
+	// Pos is the position of the field's declaration, if known.
+	Pos syntax.Position
+}
+
+// assignType returns the type of the values accepted by the field on
+// assignment (and construction).
+func (f *RecordField) assignType() Type {
+	if f.AssignType != nil {
+		return f.AssignType
+	}
+	return f.Type
+}
+
+// A Record is a nominal object type with named fields, such as an API
+// object or a configuration context of an application. Unlike a
+// struct type, which is structural, a record is assignable only to
+// itself and to its supertypes.
+//
+// A record whose supertypes include Mapping[str, V] is indexable: its
+// fields are also its constant keys, x["f"], which is the only way to
+// access a field whose name is not an identifier.
+//
+// A record is created by [NewRecord] and then completed by its Set and
+// Add methods, so that records may refer to each other, even in
+// cycles. It must be complete before it is used: its first use (as by
+// type checking, or a call to [Record.Fields]) freezes it, and any
+// later attempt to modify it panics.
+//
+// The value of the record's name, such as the predeclared or loaded
+// symbol Probe, has the type [Record.Class]: it is callable, taking
+// keyword-only arguments of the fields' assignment types, and
+// returns the record. A record is also a type [Constructor]: Probe is
+// the record type, and Probe["a.b"] is the type of the path a.b
+// within it (see [PathType]).
+type Record struct {
+	Base
+	name   string
+	doc    string
+	pos    syntax.Position
+	supers []Type
+	own    []*RecordField
+	init   CallableType
+	shape  *DictShape
+
+	frozen atomic.Bool
+	once   sync.Once
+	d      recordDerived
+}
+
+// recordDerived holds the information computed when a record is frozen.
+type recordDerived struct {
+	fields    []*RecordField // own fields, then inherited ones
+	byName    map[string]*RecordField
+	idNames   []string // names of the fields that are identifiers
+	indexable bool
+	settable  bool // some non-method field is not read-only
+	ctor      CallableType
+	class     *ClassType
+}
+
+var (
+	_ HasFields         = (*Record)(nil)
+	_ HasFieldNames     = (*Record)(nil)
+	_ HasSupertypes     = (*Record)(nil)
+	_ HasSetField       = (*Record)(nil)
+	_ HasSetFieldType   = (*Record)(nil)
+	_ HasConstIndex     = (*Record)(nil)
+	_ HasSetIndex       = (*Record)(nil)
+	_ HasSetIndexType   = (*Record)(nil)
+	_ HasReadOnlyFields = (*Record)(nil)
+	_ HasDoc            = (*Record)(nil)
+	_ HasFieldDocs      = (*Record)(nil)
+	_ HasRequiredFields = (*Record)(nil)
+	_ HasPosition       = (*Record)(nil)
+	_ HasFieldPositions = (*Record)(nil)
+	_ HasDictShape      = (*Record)(nil)
+	_ Constructor       = (*Record)(nil)
+)
+
+// HasReadOnlyFields is implemented by types some of whose fields (or
+// constant keys) cannot be assigned, although the type supports
+// assignment to others (see [HasSetField] and [HasSetIndex]).
+// ReadOnly reports whether the named field is read-only.
+type HasReadOnlyFields interface {
+	Type
+	ReadOnly(name string) bool
+}
+
+// HasDictShape is implemented by record types that have a dict-shape
+// companion: the [DictShape] of the dicts that the application accepts
+// in place of the record, for example as the assignment type of a
+// field. Stub writers use it to name the companion.
+type HasDictShape interface {
+	Type
+	DictShape() *DictShape
+}
+
+// NewRecord returns a new record type of the specified name, with no
+// fields. Complete it with the Set and Add methods before use.
+func NewRecord(name string) *Record {
+	return &Record{name: name}
+}
+
+func (r *Record) checkMutable() {
+	if r.frozen.Load() {
+		panic(fmt.Sprintf("record %s modified after use", r.name))
+	}
+}
+
+// SetDoc sets the doc string of the record.
+func (r *Record) SetDoc(doc string) *Record { r.checkMutable(); r.doc = doc; return r }
+
+// SetPosition sets the position of the record's declaration.
+func (r *Record) SetPosition(pos syntax.Position) *Record { r.checkMutable(); r.pos = pos; return r }
+
+// SetSupertypes sets the supertypes of the record, most specific
+// first. The fields of supertypes that are records are inherited.
+func (r *Record) SetSupertypes(supers ...Type) *Record {
+	r.checkMutable()
+	r.supers = slices.Clone(supers)
+	return r
+}
+
+// AddField adds a field to the record. It panics if the record
+// already has a field of that name, or if f.Type is nil.
+func (r *Record) AddField(f RecordField) *Record {
+	r.checkMutable()
+	if f.Type == nil {
+		panic(fmt.Sprintf("record %s: field %s has no type", r.name, f.Name))
+	}
+	for _, g := range r.own {
+		if g.Name == f.Name {
+			panic(fmt.Sprintf("record %s: duplicate field %s", r.name, f.Name))
+		}
+	}
+	r.own = append(r.own, &f)
+	return r
+}
+
+// SetConstructor sets the signature of the record's constructor,
+// overriding the one derived from its fields (see
+// [Record.ConstructorType]). Its result type should be the record.
+func (r *Record) SetConstructor(c CallableType) *Record {
+	r.checkMutable()
+	r.init = c
+	return r
+}
+
+// SetDictShape records the dict-shape companion of the record
+// (see [HasDictShape]).
+func (r *Record) SetDictShape(s *DictShape) *Record {
+	r.checkMutable()
+	r.shape = s
+	return r
+}
+
+// derived freezes the record and returns its derived information.
+func (r *Record) derived() *recordDerived {
+	r.once.Do(func() {
+		r.frozen.Store(true)
+		d := &r.d
+		d.byName = make(map[string]*RecordField)
+		// Own fields, then those inherited from record supertypes
+		// (depth-first), unless overridden.
+		seen := map[*Record]bool{}
+		var visit func(rec *Record)
+		visit = func(rec *Record) {
+			if seen[rec] {
+				return
+			}
+			seen[rec] = true
+			for _, f := range rec.own {
+				if _, ok := d.byName[f.Name]; !ok {
+					d.byName[f.Name] = f
+					d.fields = append(d.fields, f)
+				}
+			}
+			for _, s := range rec.supers {
+				if s, ok := s.(*Record); ok {
+					visit(s)
+				}
+			}
+		}
+		visit(r)
+		for _, f := range d.fields {
+			if IsIdentifier(f.Name) {
+				d.idNames = append(d.idNames, f.Name)
+			}
+			if !f.Method && !f.ReadOnly {
+				d.settable = true
+			}
+		}
+		if m, ok := asCollection(r, nil).(mappingLike); ok && AssignableFrom(m.KeyType(), Str, nil) {
+			d.indexable = true
+		}
+		d.ctor = r.init
+		if d.ctor == nil {
+			d.ctor = r.derivedConstructor(d.fields)
+		}
+		d.class = &ClassType{of: r, ctor: d.ctor}
+	})
+	return &r.d
+}
+
+// derivedConstructor returns the constructor signature derived from
+// the fields: keyword-only parameters of the fields' assignment types,
+// mandatory if the field is required.
+func (r *Record) derivedConstructor(fields []*RecordField) CallableType {
+	var (
+		names     []string
+		types     []Type
+		mandatory []bool
+		docs      = make(map[string]string)
+	)
+	for _, f := range fields {
+		if f.Method || !IsIdentifier(f.Name) {
+			continue
+		}
+		names = append(names, f.Name)
+		types = append(types, f.assignType())
+		mandatory = append(mandatory, f.Required)
+		if f.Doc != "" {
+			docs[f.Name] = f.Doc
+		}
+	}
+	c := NewCallable(names, types, 0, 0, mandatory, nil, nil, r)
+	return Document(c, CallableDoc{Name: r.name, Doc: r.doc, ParamDocs: docs, Pos: r.pos})
+}
+
+// Name returns the name of the record.
+func (r *Record) Name() string { return r.name }
+
+func (r *Record) String() string { return r.name }
+
+// Doc returns the doc string of the record.
+func (r *Record) Doc() string { return r.doc }
+
+// Position returns the position of the record's declaration, if known.
+func (r *Record) Position() syntax.Position { return r.pos }
+
+// Fields returns the fields of the record, including inherited ones,
+// in order. The caller must not modify the result.
+func (r *Record) Fields() []*RecordField { return r.derived().fields }
+
+// FieldByName returns the named field (which may be inherited), or nil.
+func (r *Record) FieldByName(name string) *RecordField { return r.derived().byName[name] }
+
+// Indexable reports whether the record's fields are also its constant
+// keys, because it has a Mapping[str, V] supertype.
+func (r *Record) Indexable() bool { return r.derived().indexable }
+
+// ConstructorType returns the type of the record's constructor: by
+// default, a callable whose keyword-only parameters are the fields
+// (other than methods, and those whose names are not identifiers),
+// of their assignment types, mandatory if required, and whose result
+// is the record. [Record.SetConstructor] overrides it.
+func (r *Record) ConstructorType() CallableType { return r.derived().ctor }
+
+// Class returns the type of the value of the record's name, such as a
+// predeclared or loaded symbol: a callable (see
+// [Record.ConstructorType]) that may also be used as a type.
+func (r *Record) Class() *ClassType { return r.derived().class }
+
+// DictShape returns the record's dict-shape companion, or nil.
+func (r *Record) DictShape() *DictShape { return r.shape }
+
+func (r *Record) Supertypes(ctx Context) []Type { return r.supers }
+
+// Field returns the read type of the named field (or method), or of
+// the field of a supertype; or nil.
+func (r *Record) Field(name string, ctx Context) Type {
+	if f := r.derived().byName[name]; f != nil {
+		return f.Type
+	}
+	for _, s := range r.supers {
+		if _, ok := s.(*Record); ok {
+			continue // (inherited already)
+		}
+		if t := Field(s, name, ctx); t != nil {
+			return t
+		}
+	}
+	return nil
+}
+
+// FieldNames returns the names of the fields that are identifiers.
+func (r *Record) FieldNames() []string { return r.derived().idNames }
+
+// SetFieldable reports whether some field may be assigned.
+func (r *Record) SetFieldable() bool { return r.derived().settable }
+
+// SetFieldType returns the assignment type of the named field, or nil
+// if it is the read type.
+func (r *Record) SetFieldType(name string, ctx Context) Type {
+	if f := r.derived().byName[name]; f != nil {
+		return f.AssignType
+	}
+	return nil
+}
+
+// ReadOnly reports whether the named field cannot be assigned.
+func (r *Record) ReadOnly(name string) bool {
+	f := r.derived().byName[name]
+	return f != nil && (f.ReadOnly || f.Method)
+}
+
+// IndexType returns the read type of the field named by a constant
+// key, if the record is indexable. An unknown key is an error.
+func (r *Record) IndexType(key string, ctx Context) (Type, bool) {
+	d := r.derived()
+	if !d.indexable {
+		return nil, false
+	}
+	if f := d.byName[key]; f != nil && !f.Method {
+		return f.Type, true
+	}
+	return nil, true
+}
+
+// SetIndexable reports whether x["f"] = v is permitted for some field.
+func (r *Record) SetIndexable() bool {
+	d := r.derived()
+	return d.indexable && d.settable
+}
+
+// SetIndexType returns the assignment type of the field named by a
+// constant key, if it differs from its read type.
+func (r *Record) SetIndexType(key string, ctx Context) (Type, bool) {
+	if f := r.derived().byName[key]; f != nil && f.AssignType != nil && !f.Method {
+		return f.AssignType, true
+	}
+	return nil, false
+}
+
+// FieldDoc returns the doc string of the named field, or "".
+func (r *Record) FieldDoc(name string) string {
+	if f := r.derived().byName[name]; f != nil {
+		return f.Doc
+	}
+	return ""
+}
+
+// Required reports whether the named field is required.
+func (r *Record) Required(name string) bool {
+	f := r.derived().byName[name]
+	return f != nil && f.Required
+}
+
+// FieldPosition returns the position of the named field's declaration.
+func (r *Record) FieldPosition(name string) syntax.Position {
+	if f := r.derived().byName[name]; f != nil {
+		return f.Pos
+	}
+	return syntax.Position{}
+}
+
+// Apply implements [Constructor]: with no arguments, it returns the
+// record; with a string literal argument, the type of that path
+// within the record (see [PathType]).
+func (r *Record) Apply(args []Term) (Type, error) { return applyPath(r, r.name, args) }
+
+// applyPath implements the Apply method of the constructors of
+// records and dict shapes.
+func applyPath(t Type, name string, args []Term) (Type, error) {
+	switch len(args) {
+	case 0:
+		return t, nil
+	case 1:
+		if s, ok := args[0].(StringTerm); ok {
+			return PathType(t, s.Value, nil)
+		}
+		return nil, fmt.Errorf("in application to %s, got %s, expected a string literal path", name, describeTerm(args[0]))
+	}
+	return nil, fmt.Errorf("%s[] accepts at most 1 argument but got %d", name, len(args))
+}
+
+// -- classes --
+
+// A ClassType is the type of the value that names a record or dict
+// shape, such as the symbol Probe of the record Probe. Such a value
+// is callable (it constructs an instance) and may be used as a type.
+// It is printed as type[Probe].
+type ClassType struct {
+	Base
+	of   Type
+	ctor CallableType
+}
+
+var (
+	_ HasDoc      = (*ClassType)(nil)
+	_ HasPosition = (*ClassType)(nil)
+)
+
+// InstanceType returns the type of the instances: the record or shape.
+func (c *ClassType) InstanceType() Type { return c.of }
+
+// ConstructorType returns the type of the call.
+func (c *ClassType) ConstructorType() CallableType { return c.ctor }
+
+func (c *ClassType) String() string { return "type[" + c.of.String() + "]" }
+func (c *ClassType) Supertypes(ctx Context) []Type {
+	return []Type{c.ctor, TypeT}
+}
+func (c *ClassType) Doc() string               { return DocOf(c.of) }
+func (c *ClassType) Position() syntax.Position { return PositionOf(c.of) }
+
+// IsIdentifier reports whether s is a valid Starlark identifier
+// (and not a keyword), and so may be used as a field name in a dot
+// expression or a keyword argument.
+func IsIdentifier(s string) bool {
+	if s == "" || starlarkKeywords[s] {
+		return false
+	}
+	for i, r := range s {
+		if !(r == '_' || unicode.IsLetter(r) || i > 0 && unicode.IsDigit(r)) {
+			return false
+		}
+	}
+	return utf8.ValidString(s)
+}
+
+var starlarkKeywords = map[string]bool{
+	"and": true, "break": true, "continue": true, "def": true, "elif": true,
+	"else": true, "for": true, "if": true, "in": true, "lambda": true,
+	"load": true, "not": true, "or": true, "pass": true, "return": true,
+	"while": true,
+	// reserved
+	"as": true, "assert": true, "async": true, "await": true, "class": true,
+	"del": true, "except": true, "finally": true, "from": true, "global": true,
+	"import": true, "is": true, "nonlocal": true, "raise": true, "try": true,
+	"with": true, "yield": true,
+}

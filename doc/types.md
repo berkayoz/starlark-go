@@ -89,6 +89,10 @@ See `syntax/grammar.txt` for the grammar.
 | `Callable`, `Callable[[A, B], R]`, `Callable[..., R]` | Callables. |
 | `struct[{"f": T}]`, `struct[{"f": T}, ...]`, `struct` | Total and partial struct types (structural). `struct` is not predeclared; applications provide it (see `types.StructConstructor`). |
 | `Type` | The type of a reified type, such as a type alias. |
+| `Literal["a", "b"]` | Literal string types: `Literal["a"]` admits only the string `"a"`, and is a subtype of `str`. |
+| records, such as `Probe` | Nominal object types with named fields, defined by applications (`types.Record`) or interface files. |
+| dict shapes, such as `ProbeDict` | Structural types of dicts with known keys, like Python's `TypedDict` (`types.DictShape`). |
+| `T["a.b[]"]` | The type at a path within a record or dict shape `T`. |
 
 A bare constructor name means its most permissive application: `list`
 means `list[Any]`, `tuple` means `tuple[Any, ...]`.
@@ -108,12 +112,124 @@ of a loaded module's global, or of a predeclared configuration value,
 is an instance of `dict[str, str]` and of `Mapping[str, str]`, and the
 frozen `["a"]` is an instance of `list[str | None]`.
 
+## Literal types
+
+`Literal["a", "b"]` is the union `Literal["a"] | Literal["b"]` of
+literal types, as in Python's `typing` module. A literal type is a
+subtype of `str`, and has the operations and methods of `str`; `str` is
+not assignable to it. Unions of literals print in the compact form
+`Literal["a", "b"] | None`, and remain fast with hundreds of members.
+Only string literals are supported. Applied to no arguments, `Literal`
+means `str`.
+
+A literal type applies only where it is the *expected type* (see
+below), as in pyright: a string literal has type `Literal["v"]` where
+the expected type contains literal types, and `str` elsewhere. So
+`x = "a"` gives `x` the type `str`, while `k: Literal["a", "b"] = "a"`
+and `f(kind = "http")` (for a parameter `kind: Literal["http", "tcp"]`)
+are accepted, and `f(kind = "udp")` is reported as
+"parameter 'kind' got value of type 'Literal["udp"]', want 'Literal["http", "tcp"]'".
+
+## Records
+
+A record is a nominal object type with named fields, such as an API
+object or a configuration context of an application. Applications
+build records in Go with `types.NewRecord`; interface files declare
+them as classes. Each record has a name, a doc string, optional
+supertypes (such as `Mapping[str, Any]`), and fields, each of which
+has:
+
+- a *read type*: the type of `x.f`, and of `x["f"]` if the record is
+  indexable;
+- an optional *assignment type*: the type accepted by `x.f = v` and
+  `x["f"] = v`, which may differ from the read type (a field that
+  reads as `Probe | None` may accept `Probe | ProbeDict | None` if
+  the application converts a dict);
+- a doc string, a *required* flag, and a *read-only* flag
+  (`x.f = v` is then an error: "field 'uid' of 'p' of type 'Probe' is
+  read-only").
+
+A field may also be a *method*: a read-only field that is neither a
+constructor parameter nor a key.
+
+Records are nominal: a record is assignable only to itself and to its
+supertypes, and inherits the fields of supertypes that are records.
+Records may refer to each other, even in cycles. A record with a
+`Mapping[str, V]` supertype is *indexable*: its fields are also its
+constant keys, `x["f"]`, the only way to reach a field whose name is
+not an identifier, such as `x["a-b"]`; an unknown constant key is an
+error.
+
+The value of a record's name, such as `Probe`, has the type
+`type[Probe]`: it is a callable whose keyword-only parameters are the
+fields (other than methods and non-identifiers) of their assignment
+types, mandatory if required, and whose result is the record. So
+`Probe(name = "x", httpGet = {"path": "/"})` is checked, and a missing
+required field is an error ("'Probe()' missing 1 required argument:
+name"). An explicit constructor signature may replace the derived one.
+
+## Dict shapes
+
+A dict shape is the structural type of a dict with known string keys,
+following Python's `TypedDict` (PEP 589). Each key has a type, a
+required flag, and a doc string. Keys need not be identifiers.
+
+- A dict literal or dict comprehension whose expected type is a dict
+  shape, or a union containing exactly one dict shape, is checked
+  against it (as by pyright): unknown keys ("dict literal of type
+  'ProbeDict' has unknown key "nmae" (did you mean "name"?)"), values
+  of the wrong type, and missing required keys are errors. Its keys
+  must be string literals, or have literal types naming keys of the
+  shape (necessarily so for a comprehension, whose required keys are
+  not checked). Expected types propagate into nested literals, so a
+  dict inside a list inside a key of a shape is checked against the
+  shape of that key's elements.
+- `d["k"]` for a constant key has the type of that key, and
+  `d["k"] = v` checks `v` against it; an unknown constant key is an
+  error. A non-constant key has the union of the value types. The
+  methods of a dict shape are those of `dict[str, V]`, for `V` that
+  union.
+- A dict shape is assignable to `Mapping[str, object]` (and so to
+  `Mapping[str, Any]`), but not to `dict[str, T]`, since the dict could
+  then be mutated freely, nor to `Mapping[str, T]` for other `T`, since
+  a structural subtype may have other keys. A dict shape is assignable
+  to another whose keys it has, with the same required flags and
+  consistent value types (invariant, since dicts are mutable), as in
+  PEP 589. Recursive shapes are compared coinductively.
+- Dynamic checks (`DynamicTypeCheck`) of a dict against a dict shape
+  check its keys and values, as for struct types.
+
+A dict shape's name is callable, taking its identifier keys as
+keyword-only arguments, and returning the shape.
+
+## Path types
+
+`T["path"]`, for a record or dict shape `T`, is the type at that path
+within `T`, like TypeScript's indexed access types. A path is a
+sequence of segments separated by `.`; each segment is a field (or
+key) name followed by zero or more `[]`, each of which selects the
+element type of a list (or other sequence) or the value type of a
+mapping. The type of each field is its read type with `None` removed.
+For example, `Probe["httpGet"]` is `HTTPGetAction` for a field of type
+`HTTPGetAction | None`, and `Widget["spec.items[]"]` is the element
+type of the list field `items` of the field `spec`. An unknown field
+is an error that suggests the nearest name: "type 'Probe' has no field
+"httpGt" in path "httpGt" (did you mean "httpGet"?)". Field names
+containing `.` or `[` cannot be used in paths. (`types.PathType`
+computes path types for any type.)
+
 ## Static checking
 
 Static checking applies only to *typed code*: functions whose
 signature or body uses type syntax, and the top level of a file that
 uses type syntax anywhere. The types of unannotated variables in typed
-code are inferred from their first assignment. The checker reports,
+code are inferred from their first assignment, as by mypy: after
+`x = [1]`, the assignment `x = ["a"]` is an error. (Pyright instead
+gives an unannotated variable the union of the types of all its
+assignments. We follow mypy and the Java implementation: the type of
+a variable does not then depend on code far from its use, and narrowing
+by assignment (see below) already gives precise types where a variable
+holds values of several types of a declared union.) The checker reports,
 for example, incompatible assignments, bad call arguments, missing
 required arguments, invalid operators, unknown fields, out-of-range
 constant tuple indices, and functions that may implicitly return
@@ -213,6 +329,22 @@ against its element type, so `xs.append("a")` is an error if `xs` is
 a `list[int]`, as is appending to a `list[Never]`, such as the empty
 list of `{"a": []}`. (The methods of a frozen list, whose type is an
 rvalue type, accept any elements; they fail at run time.)
+
+Where the context of an expression determines the type it should
+have, the checker infers the type of the expression with that
+*expected type* in mind (bidirectional inference, as in pyright and
+mypy). The expected type is the declared type of the variable, field,
+or key to which a value is assigned; the type of the parameter to
+which an argument is passed (if the callee has a single signature);
+the declared result type of the function, for a return value; the
+type of a parameter, for its default value; and, within a literal or
+comprehension whose expected type is known, the expected element, key,
+or value type. Conditional expressions and the operands of `or` pass
+their expected type to their operands. This is what gives string
+literals literal types, and dict literals dict shapes; the resulting
+type must still be assignable to the expected one. `Table.ExpectedType`
+reports the expected type of each expression, for tools such as
+language servers.
 
 In a REPL session, the globals defined by previous inputs have the
 types of their current values.
@@ -332,8 +464,31 @@ implementation (see `starlark/builtin_signatures.go`).
   constructor `struct` by implementing `TypeConstructorValue` with
   `types.StructConstructor`.) `struct + struct` has the fields of both
   operands, those of the right operand taking precedence.
+- `types.Record` and `types.DictShape` are built by applications
+  with `types.NewRecord(name)` and `types.NewDictShape(name)`,
+  completed by `SetDoc`, `SetPosition`, `SetSupertypes`, `AddField`
+  (`types.RecordField`), `SetConstructor`, `SetDictShape`, and
+  `AddKey` (`types.ShapeKey`), so that records may refer to each
+  other in cycles. Their first use freezes them. Each is also a type
+  constructor (its `Apply` gives the type itself, or a path type), and
+  its `Class()` is the type of the value of its name. An application
+  binds a name to a record by predeclaring a value that implements
+  `TypeConstructorValue` (returning the record) and `TypedValue`
+  (returning `Class()`).
+- Optional interfaces document types for tools: `types.HasDoc`
+  (`Doc() string`), `types.HasFieldDocs` (`FieldDoc(name) string`),
+  `types.HasRequiredFields` (`Required(name) bool`),
+  `types.HasParamDocs` (`ParamDoc(name) string`), `types.HasPosition`
+  and `types.HasFieldPositions` (declaration positions). Records and
+  dict shapes implement them all. `types.Document(c, types.CallableDoc{...})`
+  returns a `types.DocumentedCallable`: a callable type with the
+  signature of `c` that also carries a function name, doc string,
+  per-parameter doc strings, and position. `types.HasReadOnlyFields`
+  marks fields that may not be assigned, and `types.HasDictShape`
+  names a record's dict-shape companion.
 - `starlark.NewTypedBuiltin(name, fn, t)` creates a built-in function
-  with the declared callable type `t`, which static checking uses for
+  with the declared callable type `t` (which may be a
+  `types.DocumentedCallable`), which static checking uses for
   calls to it (for example, when it is predeclared or loaded); methods
   bound by `BindReceiver` keep the type. Calls to built-ins are not
   checked dynamically. A built-in created by `NewBuiltin` has type
@@ -385,4 +540,7 @@ implementation (see `starlark/builtin_signatures.go`).
   (`types.HasSetFieldType`, `types.HasSetIndexType`,
   `types.HasSetElemType`).
 - Compiled programs containing application-defined types cannot be
-  serialized by `Program.Write`.
+  serialized by `Program.Write`. (Literal types can be; records and
+  dict shapes cannot.)
+- Literal types, records, dict shapes, path types, and expected-type
+  (bidirectional) inference are Go extensions; Bazel has none of them.

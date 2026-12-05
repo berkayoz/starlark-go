@@ -164,6 +164,10 @@ func (e *typeEncoder) typ(t Type) error {
 	case *TypeFunctionType:
 		e.tag('F')
 		return e.typ(t.callable)
+	case *LiteralType:
+		e.tag('l')
+		e.str(t.value)
+		return nil
 	}
 	return fmt.Errorf("cannot encode application-defined type %s (%T)", t, t)
 }
@@ -458,6 +462,8 @@ func (d *typeDecoder) typ() Type {
 		return SimpleCallable(params, varargsAndKwargs, d.typ())
 	case 'F':
 		return TypeFunction(d.typ())
+	case 'l':
+		return Literal(d.str())
 	}
 	d.fail("invalid type tag %q", tag)
 	panic("unreachable")

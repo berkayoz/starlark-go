@@ -283,7 +283,7 @@ func (c *checker) infer(e syntax.Expr) Type {
 		return Any
 
 	case *syntax.Comprehension:
-		return c.inferComprehension(e)
+		return c.inferComprehension(e, nil)
 	}
 
 	if _, ok := e.(*syntax.IsInstanceExpr); ok {
@@ -389,6 +389,10 @@ func (c *checker) inferDotUnfolded(dot *syntax.DotExpr, objType Type, set bool) 
 			c.errorfUntyped(dot.Dot, "'%s' of type '%s' does not have field '%s'%s", exprString(dot.X), objType, name, hint)
 			return []Type{Any}
 		}
+		if h, ok := t.(HasReadOnlyFields); ok && set && h.ReadOnly(name) {
+			c.errorfUntyped(dot.Dot, "field '%s' of '%s' of type '%s' is read-only", name, exprString(dot.X), t)
+			return []Type{Any}
+		}
 		results = append(results, ft)
 	}
 	return results
@@ -427,6 +431,13 @@ func (c *checker) inferIndexUnfolded(index *syntax.IndexExpr, objType, keyType T
 			}
 			return e
 		}
+		if h, ok := t.(HasReadOnlyFields); ok && set {
+			if key, ok := stringValue(index.Y); ok && h.ReadOnly(key) {
+				c.errorf(index.Lbrack, "key %s of '%s' of type '%s' is read-only",
+					syntax.Quote(key, false), exprString(index.X), t)
+				return []Type{Any}
+			}
+		}
 		if h, ok := t.(HasSetIndexType); ok && set {
 			if key, ok := stringValue(index.Y); ok {
 				if st, ok := h.SetIndexType(key, c.ctx); ok {
@@ -443,11 +454,20 @@ func (c *checker) inferIndexUnfolded(index *syntax.IndexExpr, objType, keyType T
 					results = append(results, res)
 					continue
 				} else if strict {
-					c.errorf(index.Lbrack, "'%s' of type '%s' has no key %s",
-						exprString(index.X), objType, syntax.Quote(key, false))
+					c.errorf(index.Lbrack, "'%s' of type '%s' has no key %s%s",
+						exprString(index.X), objType, syntax.Quote(key, false), keyHint(key, constKeyNames(t, c.ctx)))
 					return []Type{Any}
 				}
 			}
+		}
+		if s, ok := t.(*DictShape); ok {
+			// A dict shape indexed by a non-constant key.
+			if !AssignableFrom(Str, keyType, c.ctx) {
+				c.errorf(index.Lbrack, "'%s' of type '%s' requires key type 'str', but got '%s'",
+					exprString(index.X), objType, keyType)
+			}
+			results = append(results, elem(s.ValueType()))
+			continue
 		}
 		switch t := collectionView(t, c.ctx).(type) {
 		case *FixedTupleType:
@@ -774,9 +794,15 @@ func (c *checker) inferCall(call *syntax.CallExpr) Type {
 		return Any
 	}
 
+	// If the callee has a single signature, it gives the types
+	// expected of the arguments.
+	var callee CallableType
+	if fe := Unfold(fnType); len(fe) == 1 {
+		callee = AsCallable(fe[0], c.ctx)
+	}
 	argTypes := make([]Type, len(ca.args))
 	for i, arg := range ca.args {
-		argTypes[i] = c.infer(argValue(arg))
+		argTypes[i] = c.check(argValue(arg), expectedArg(callee, &ca, i))
 	}
 
 	var results []Type
@@ -1024,7 +1050,9 @@ func (c *checker) checkAssignable(lhs, rhs Type, call *syntax.CallExpr, node syn
 	return true
 }
 
-func (c *checker) inferComprehension(comp *syntax.Comprehension) Type {
+// inferComprehension infers the type of a comprehension, given the
+// type expected of it (or nil).
+func (c *checker) inferComprehension(comp *syntax.Comprehension, want Type) Type {
 	// The condition of an if clause narrows the types of the
 	// following clauses and the body.
 	saved := c.narrowings
@@ -1045,9 +1073,13 @@ func (c *checker) inferComprehension(comp *syntax.Comprehension) Type {
 	}
 	// Like a literal, a comprehension creates a new, unaliased value.
 	if entry, ok := comp.Body.(*syntax.DictEntry); ok {
-		return DictRvalue(c.infer(entry.Key), c.infer(entry.Value))
+		if shape := expectedShape(want); shape != nil {
+			return c.checkDictComprehensionShape(entry, shape)
+		}
+		k, v := expectedMapping(want)
+		return DictRvalue(c.check(entry.Key, k), c.check(entry.Value, v))
 	}
-	return ListRvalue(c.infer(comp.Body))
+	return ListRvalue(c.check(comp.Body, expectedElem(want)))
 }
 
 // checkForClause checks the vars and the iterable of a for loop or
@@ -1316,7 +1348,11 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 			op := stmt.Op - syntax.PLUS_EQ + syntax.PLUS // e.g. += => +
 			c.completeByAugmentedAssign(stmt)            // e.g. x += [v] for x = []
 			meet, current := c.inferTarget(stmt.LHS, true)
-			rhs := c.infer(stmt.RHS)
+			var want Type // e.g. x += [{...}] for x: list[Shape]
+			if (op == syntax.PLUS || op == syntax.PIPE) && len(meet) == 1 && !c.untypedMode() {
+				want = meet[0]
+			}
+			rhs := c.check(stmt.RHS, want)
 			var results []Type
 			for i, lhsType := range current {
 				// TODO(bazel b/141263526): if list += sequence is
@@ -1343,7 +1379,8 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 		} else {
 			// An annotated assignment (x: T = v) declares the
 			// type of x, so it does not narrow it.
-			c.assign(stmt.LHS, c.infer(stmt.RHS), stmt.Type == nil)
+			want := c.expectedTarget(stmt.LHS)
+			c.assign(stmt.LHS, c.check(stmt.RHS, want), stmt.Type == nil)
 		}
 
 	case *syntax.ForStmt:
@@ -1388,12 +1425,16 @@ func (c *checker) stmt(stmt syntax.Stmt) {
 		if !c.checks() {
 			return
 		}
-		result := None
-		if stmt.Result != nil {
-			result = c.infer(stmt.Result)
-		}
 		f := c.funcs[len(c.funcs)-1]
 		want := c.table.resultType(f.fn)
+		result := None
+		if stmt.Result != nil {
+			var expected Type
+			if !c.untypedMode() {
+				expected = want
+			}
+			result = c.check(stmt.Result, expected)
+		}
 		if !AssignableFrom(want, result, c.ctx) {
 			pos := stmt.Return
 			if stmt.Result != nil {
@@ -1425,8 +1466,9 @@ func (c *checker) def(def *syntax.DefStmt) {
 			case *syntax.Ident:
 				j++
 			case *syntax.BinaryExpr:
-				t := c.infer(param.Y)
-				if want := callable.ParamType(j); !AssignableFrom(want, t, c.ctx) {
+				want := callable.ParamType(j)
+				t := c.check(param.Y, want)
+				if !AssignableFrom(want, t, c.ctx) {
 					c.errorf(syntax.Start(param.Y), "%s(): parameter '%s' has default value of type '%s', declares '%s'%s",
 						def.Name.Name, param.X.(*syntax.Ident).Name, t, want, sameNameNote(want, t))
 				}

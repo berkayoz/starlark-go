@@ -10,7 +10,9 @@
 # one containing "option:collections" predeclares the
 # application-defined collection types of useCollectionsModule, and
 # one containing "option:untypedcalls" enables CheckUntypedCalls and
-# predeclares the typed values of useUntypedCallsModule.
+# predeclares the typed values of useUntypedCallsModule, and one
+# containing "option:records" predeclares the records, dict shapes, and
+# literal types of useRecordsModule (records_helpers_test.go).
 
 # assignment_simple
 n: int = 123
@@ -1769,3 +1771,288 @@ def f() -> None:
 x: int | None = None
 x = 1
 y: int = x
+---
+# records: fields, constructor, read-only fields and methods. option:records
+def f(p: Probe) -> str:
+    n: int | None = p.initialDelaySeconds
+    p.initialDelaySeconds = 3
+    p.name = "x"
+    return p.describe()
+---
+# option:records
+def f(p: Probe) -> None:
+    p.nmae ### `'p' of type 'Probe' does not have field 'nmae' \(did you mean 'name'\?\)`
+---
+# option:records
+def f(p: Probe) -> None:
+    p.uid = "x" ### `field 'uid' of 'p' of type 'Probe' is read-only`
+---
+# option:records
+def f(p: Probe) -> None:
+    p.describe = None ### `field 'describe' of 'p' of type 'Probe' is read-only`
+---
+# option:records
+def f(p: Probe) -> None:
+    p.initialDelaySeconds = "3" ### `cannot assign type 'str' to 'p.initialDelaySeconds' of type 'int \| None'`
+---
+# option:records
+# The constructor takes keyword-only arguments of the fields' assignment types.
+p: Probe = Probe(name = "liveness", initialDelaySeconds = 3, httpGet = {"path": "/healthz"})
+q: Probe = Probe(name = "x", httpGet = HTTPGetAction(path = "/"))
+---
+# option:records
+_typed: bool  # ensure toplevel code is type-checked
+p = Probe(initialDelaySeconds = 3) ### `'Probe\(\)' missing 1 required argument: name`
+---
+# option:records
+_typed: bool  # ensure toplevel code is type-checked
+p = Probe("x") ### `'Probe\(\)' does not accept positional arguments but got 1`
+---
+# option:records
+_typed: bool  # ensure toplevel code is type-checked
+p = Probe(name = "x", nmae = "y") ### `got unexpected keyword argument: nmae \(did you mean 'name'\?\)`
+---
+# option:records
+# asymmetric fields: the assignment type differs from the read type.
+def f(p: Probe) -> HTTPGetAction | None:
+    p.httpGet = {"path": "/", "port": 8080}
+    p.httpGet = HTTPGetAction(path = "/")
+    p.httpGet = None
+    p["httpGet"] = {"path": "/"}
+    return p.httpGet
+---
+# option:records
+def f(p: Probe) -> None:
+    p.httpGet = {"path": "/", "prot": 8080} ### `dict literal of type 'HTTPGetActionDict' has unknown key "prot" \(did you mean "port"\?\)`
+---
+# option:records
+def f(p: Probe) -> None:
+    p.httpGet = {"port": 8080} ### `dict literal of type 'HTTPGetActionDict' is missing required key: "path"`
+---
+# option:records
+def f(p: Probe) -> None:
+    p.httpGet = {"path": 1} ### `in dict literal of type 'HTTPGetActionDict', key "path" got value of type 'int', want 'str'`
+---
+# option:records
+def f(p: Probe) -> HTTPGetActionDict:
+    return p.httpGet ### `declares return type 'HTTPGetActionDict' but may return 'HTTPGetAction \| None'`
+---
+# option:records
+# An indexable record: fields are constant keys, including non-identifiers.
+def f(p: Probe) -> int | None:
+    p["failure-threshold"] = 3
+    x: str = p["name"]
+    return p["failure-threshold"]
+---
+# option:records
+def f(p: Probe) -> None:
+    p["failure-treshold"] ### `'p' of type 'Probe' has no key "failure-treshold" \(did you mean "failure-threshold"\?\)`
+---
+# option:records
+def f(p: Probe) -> None:
+    p["uid"] = "x" ### `key "uid" of 'p' of type 'Probe' is read-only`
+---
+# option:records
+# A record is a Mapping[str, Any] if it says so; a non-indexable record cannot be indexed.
+def f(p: Probe, h: HTTPGetAction) -> None:
+    m: Mapping[str, Any] = p
+    h["path"] ### `cannot index 'h' of type 'HTTPGetAction'`
+---
+# option:records
+def f(h: HTTPGetAction) -> None:
+    m: Mapping[str, Any] = h ### `cannot assign type 'HTTPGetAction' to 'm' of type 'Mapping\[str, Any\]'`
+---
+# option:records
+# Records are nominal; a record is assignable to its supertypes, and inherits their fields.
+def f(c: ChildRec, b: BaseRec) -> int:
+    x: BaseRec = c
+    c.label = "x"
+    y: ChildRec = b ### `cannot assign type 'BaseRec' to 'y' of type 'ChildRec'`
+    return c.id
+---
+# option:records
+_typed: bool  # ensure toplevel code is type-checked
+c = ChildRec(label = "x") ### `'ChildRec\(\)' missing 1 required argument: id`
+---
+# option:records
+# Records may refer to each other in cycles.
+def depth(n: Node) -> int:
+    d = 0
+    for c in n.children:
+        d = d + depth(c)
+    if n.parent != None:
+        x: Node = n.parent
+    return d
+---
+# option:records
+# dict shapes: literals checked against the expected shape.
+x: ProbeDict = {"name": "a", "initialDelaySeconds": 3, "httpGet": {"path": "/"}}
+y: ProbeDict | Probe | None = {"name": "b"}
+z: list[ProbeDict] = [{"name": "c"}, {"name": "d", "kind": "tcp"}]
+w: dict[str, ProbeDict] = {"a": {"name": "e"}}
+v: ProbeDict = {"name": "f", "kind": None}
+---
+# option:records
+x: ProbeDict = {"name": "a", "nmae": "b"} ### `dict literal of type 'ProbeDict' has unknown key "nmae" \(did you mean "name"\?\)`
+---
+# option:records
+x: ProbeDict = {"initialDelaySeconds": 3} ### `is missing required key: "name"`
+---
+# option:records
+x: ProbeDict = {"name": 3} ### `key "name" got value of type 'int', want 'str'`
+---
+# option:records
+x: ProbeDict = {"name": "a", "kind": "udp"} ### `key "kind" got value of type 'Literal\["udp"\]', want 'Literal\["exec", "http", "tcp"\] \| None'`
+---
+# option:records
+# Nested: a dict inside a list inside a key of a shape.
+x: list[ProbeDict] = [{"name": "a", "httpGet": {"pth": "/"}}] ### `dict literal of type 'HTTPGetActionDict' has unknown key "pth"`
+---
+# option:records
+def f(xs: list[ProbeDict]) -> None:
+    xs[0] = {"name": "a"}
+    xs[1] = {"nme": "b"} ### `unknown key "nme"`
+---
+# option:records
+# A union with two dict shapes is ambiguous: the literal is a dict.
+x: ProbeDict | HTTPGetActionDict = {"name": "a"} ### `cannot assign type 'dict\[str, str\]' to 'x'`
+---
+# option:records
+# Keys must be constant (or of literal type).
+def f(k: str, kind: Literal["name"]) -> None:
+    x: ProbeDict = {kind: "a"}
+    y: ProbeDict = {k: "a"} ### `dict literal of type 'ProbeDict' must have string literal keys, but got key of type 'str'`
+---
+# option:records
+# Dict comprehensions against a shape need literal keys.
+def f(names: list[Literal["name"]], strs: list[str]) -> None:
+    x: ProbeDict = {n: "a" for n in names}
+    y: ProbeDict = {s: "a" for s in strs} ### `dict comprehension of type 'ProbeDict' must have keys of literal type`
+---
+# option:records
+# Calls: arguments are checked against shapes too.
+p = make_probe(kind = "http", probe = {"name": "a"})
+q = make_probe(kind = "http", probe = {"nme": "a"}) ### `unknown key "nme"`
+r: int = 1
+---
+# option:records
+# ...even in untyped code, with CheckUntypedCalls. option:untypedcalls option:records
+p = make_probe(kind = "http", probe = {"nme": "a"}) ### `unknown key "nme"`
+q = make_probe(kind = "udp") ### `parameter 'kind' got value of type 'Literal\["udp"\]', want 'Literal\["exec", "http", "tcp"\]'`
+---
+# option:records
+# Indexing a shape: constant keys have their types.
+def f(d: ProbeDict, k: str) -> str:
+    d["initialDelaySeconds"] = 3
+    d["httpGet"] = {"path": "/"}
+    v = d[k]
+    return d["name"]
+---
+# option:records
+def f(d: ProbeDict) -> None:
+    d["nme"] ### `'d' of type 'ProbeDict' has no key "nme" \(did you mean "name"\?\)`
+---
+# option:records
+def f(d: ProbeDict) -> None:
+    d["name"] = 1 ### `cannot assign type 'int' to 'd\["name"\]' of type 'str'`
+---
+# option:records
+# option:records
+# Assignability: a shape is a Mapping[str, object], but not a dict.
+def f(d: ProbeDict) -> None:
+    a: Mapping[str, object] = d
+    b: Mapping[str, Any] = d
+    c: dict[str, Any] = d ### `cannot assign type 'ProbeDict' to 'c' of type 'dict\[str, Any\]'`
+---
+# option:records
+def f(d: ProbeDict) -> None:
+    a: Mapping[str, str] = d ### `cannot assign type 'ProbeDict' to 'a' of type 'Mapping\[str, str\]'`
+---
+# option:records
+# Shapes are structural, even when recursive.
+def f(t: TreeDict, l: LooseTreeDict) -> OtherTreeDict:
+    x: TreeDict = l ### `cannot assign type 'LooseTreeDict' to 'x' of type 'TreeDict'`
+    return t
+---
+# option:records
+# Keys that are not identifiers.
+x: Weird = {"a-b": 1, "c.d": "x"}
+y: int = x["a-b"]
+---
+# option:records
+# literal types
+k: Literal["a", "b"] = "a"
+k = "b"
+s: str = k
+t: list[Literal["a", "b"]] = ["a", "b", "a"]
+u: dict[Literal["x"], int] = {"x": 1}
+c: Color = "color042"
+---
+# option:records
+k: Literal["a", "b"] = "c" ### `cannot assign type 'Literal\["c"\]' to 'k' of type 'Literal\["a", "b"\]'`
+---
+# option:records
+def f(s: str) -> None:
+    k: Literal["a", "b"] = s ### `cannot assign type 'str' to 'k' of type 'Literal\["a", "b"\]'`
+---
+# option:records
+# Inference widens a literal to str.
+x = "a"
+x = "b"
+y: Literal["a"] = x ### `cannot assign type 'str' to 'y' of type 'Literal\["a"\]'`
+---
+# option:records
+# The operations of a literal are those of str.
+def f(k: ProbeKind, c: Color) -> str:
+    if k < "z" and k == c:
+        pass
+    return k + "!" + c
+---
+# option:records
+def f(k: ProbeKind) -> ProbeKind:
+    return "tcp" if k == "http" else "http"
+---
+# option:records
+def f(c: Color) -> Color:
+    return "color999" ### `declares return type 'Literal\["color000", .*\]' but may return 'Literal\["color999"\]'`
+---
+# option:records
+# path types
+a: Probe["httpGet"] = HTTPGetAction(path = "/")
+b: Widget["spec.items[]"] = Item(name = "x")
+c: Widget["spec.probes[]"] = Probe(name = "y")
+d: Widget["spec.probes[].httpGet.port"] = 80
+e: Widget["labels[]"] = "x"
+f: ProbeDict["httpGet"] = {"path": "/"}
+g: Weird["a-b"] = 1
+---
+# option:records
+a: Probe["httpGt"] = None ### `type 'Probe' has no field "httpGt" in path "httpGt" \(did you mean "httpGet"\?\)`
+---
+# option:records
+a: Widget["spec.itms[]"] = None ### `type 'WidgetSpec' has no field "itms" in path "spec.itms\[\]" \(did you mean "items"\?\)`
+---
+# option:records
+a: Widget["spec[]"] = None ### `in path "spec\[\]", "spec" has type 'WidgetSpec', which is not a list or mapping`
+---
+# option:records
+a: Widget["spec..x"] = None ### `invalid path "spec..x"`
+---
+# option:records
+a: Probe[int] = None ### `in application to Probe, got 'int', expected a string literal path`
+---
+# option:records
+# A6: an unannotated variable takes the type of its first assignment.
+_typed: bool  # ensure toplevel code is type-checked
+x = [1]
+x = ["a"] ### `cannot assign type 'list\[str\]' to 'x' of type 'list\[int\]'`
+---
+# option:records
+# Expected types flow through conditional expressions, 'or', returns, and defaults.
+def f(c: bool, d: ProbeDict | None, k: ProbeKind = "tcp") -> ProbeDict:
+    x: ProbeDict = {"name": "a"} if c else {"name": "b"}
+    return d or {"nme": "c"} ### `unknown key "nme"`
+---
+# option:records
+def f(k: ProbeKind = "udp") -> None: ### `parameter 'k' has default value of type 'Literal\["udp"\]', declares 'Literal\["exec", "http", "tcp"\]'`
+    pass

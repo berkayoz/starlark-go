@@ -616,12 +616,31 @@ func isInstance(x Value, t types.Type) bool {
 	// union with another kind of type.) The value is examined only if
 	// t mentions a struct type, so that the checks of other types,
 	// the common case, do not pay for the interface assertion.
-	if wantsStruct(t) {
-		if s, ok := x.(TypedStruct); ok {
-			for _, u := range types.Unfold(t) {
-				if st, ok := u.(*types.StructType); ok && structIsInstance(s, st) {
-					return true
+	//
+	// Likewise, a dict is checked against a dict shape by examining
+	// its keys and values, and a string against a literal type by
+	// its value.
+	if k := wantedKinds(t); k != 0 {
+		switch x := x.(type) {
+		case TypedStruct:
+			if k&wantStruct != 0 {
+				for _, u := range types.Unfold(t) {
+					if st, ok := u.(*types.StructType); ok && structIsInstance(x, st) {
+						return true
+					}
 				}
+			}
+		case *Dict:
+			if k&wantShape != 0 {
+				for _, u := range types.Unfold(t) {
+					if sh, ok := u.(*types.DictShape); ok && shapeIsInstance(x, sh) {
+						return true
+					}
+				}
+			}
+		case String:
+			if k&wantLiteral != 0 && types.AssignableFrom(t, types.Literal(string(x)), TypeContext()) {
+				return true
 			}
 		}
 	}
@@ -638,19 +657,57 @@ func isInstance(x Value, t types.Type) bool {
 	return types.AssignableFrom(t, StarlarkType(x), TypeContext())
 }
 
-// wantsStruct reports whether t is a struct type or a union containing one.
-func wantsStruct(t types.Type) bool {
-	switch t := t.(type) {
-	case *types.StructType:
-		return true
-	case *types.UnionType:
-		for _, u := range t.Types() {
-			if _, ok := u.(*types.StructType); ok {
-				return true
-			}
+// Kinds of types whose instances isInstance checks specially.
+const (
+	wantStruct = 1 << iota
+	wantShape
+	wantLiteral
+)
+
+// wantedKinds reports which kinds of types needing special checks are
+// t, or elements of the union t.
+func wantedKinds(t types.Type) int {
+	kind := func(t types.Type) int {
+		switch t.(type) {
+		case *types.StructType:
+			return wantStruct
+		case *types.DictShape:
+			return wantShape
+		case *types.LiteralType:
+			return wantLiteral
+		}
+		return 0
+	}
+	if u, ok := t.(*types.UnionType); ok {
+		k := 0
+		for _, e := range u.Types() {
+			k |= kind(e)
+		}
+		return k
+	}
+	return kind(t)
+}
+
+// shapeIsInstance reports whether the dict d has the dict shape t:
+// its keys are strings that are keys of t, its values are instances
+// of their types, and it has t's required keys.
+func shapeIsInstance(d *Dict, t *types.DictShape) bool {
+	for e := d.ht.head; e != nil; e = e.next {
+		k, ok := e.key.(String)
+		if !ok {
+			return false
+		}
+		key := t.Key(string(k))
+		if key == nil || !isInstance(e.value, key.Type) {
+			return false
 		}
 	}
-	return false
+	for _, name := range t.RequiredKeys() {
+		if _, found, _ := d.Get(String(name)); !found {
+			return false
+		}
+	}
+	return true
 }
 
 // structIsInstance reports whether the struct type t is assignable

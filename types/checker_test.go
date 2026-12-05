@@ -30,6 +30,9 @@ func TestCheckFiles(t *testing.T) {
 		if strings.Contains(chunk.Source, "option:untypedcalls") {
 			useUntypedCallsModule(h)
 		}
+		if strings.Contains(chunk.Source, "option:records") {
+			useRecordsModule(h)
+		}
 		for line, msgs := range checkErrors(h, filename, chunk.Source) {
 			// chunkedfile permits one expectation per line,
 			// so match the errors on a line together.

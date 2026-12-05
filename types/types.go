@@ -292,6 +292,9 @@ func FieldNames(t Type, ctx Context) []string {
 			return
 		}
 		seen[t] = true
+		if _, ok := t.(*DictShape); ok {
+			t = Dict(Str, Any) // the methods of a dict
+		}
 		if h, ok := t.(HasFieldNames); ok {
 			names = append(names, h.FieldNames()...)
 			return
@@ -385,6 +388,9 @@ func AssignableFrom(t1, t2 Type, ctx Context) bool {
 		return true
 	}
 	if u1, ok := t1.(*UnionType); ok {
+		if u1.contains(t2) {
+			return true // fast path, notably for large unions of literals
+		}
 		for _, sub1 := range u1.types {
 			if AssignableFrom(sub1, t2, ctx) {
 				return true
@@ -777,18 +783,58 @@ type UnionType struct {
 	Base
 	internedType
 	types []Type // sorted; see compareUnionElems
+
+	// set holds the elements of a large union, for the fast
+	// membership tests that keep unions of hundreds of literal
+	// types efficient. It is built on first use.
+	setOnce sync.Once
+	set     map[Type]struct{}
+}
+
+// maxLinearUnion is the size above which membership in a union is
+// tested using a map.
+const maxLinearUnion = 16
+
+// contains reports whether t is an element of the union.
+func (u *UnionType) contains(t Type) bool {
+	if len(u.types) <= maxLinearUnion {
+		return slices.Contains(u.types, t)
+	}
+	u.setOnce.Do(func() {
+		u.set = make(map[Type]struct{}, len(u.types))
+		for _, e := range u.types {
+			u.set[e] = struct{}{}
+		}
+	})
+	_, ok := u.set[t]
+	return ok
 }
 
 // Types returns the elements of the union. The caller must not modify it.
 func (u *UnionType) Types() []Type { return u.types }
 
 func (u *UnionType) String() string {
+	// Literal types (which are adjacent) are printed together, in
+	// the compact form Literal["a", "b"].
 	var buf strings.Builder
-	for i, t := range u.types {
+	for i := 0; i < len(u.types); i++ {
 		if i > 0 {
 			buf.WriteString(" | ")
 		}
-		buf.WriteString(t.String())
+		if _, ok := u.types[i].(*LiteralType); ok {
+			var lits []*LiteralType
+			for ; i < len(u.types); i++ {
+				lit, ok := u.types[i].(*LiteralType)
+				if !ok {
+					break
+				}
+				lits = append(lits, lit)
+			}
+			i--
+			writeLiterals(&buf, lits)
+			continue
+		}
+		buf.WriteString(u.types[i].String())
 	}
 	return buf.String()
 }
@@ -853,7 +899,7 @@ func Union(types ...Type) Type {
 	// Flatten nested unions, removing Never and duplicates.
 	// Small unions (the common case) are deduplicated by linear
 	// search, larger ones with a map.
-	const maxLinear = 16
+	const maxLinear = maxLinearUnion
 	var buf [8]Type // avoids allocation when the union already exists
 	elems := buf[:0]
 	var seen map[Type]bool
@@ -940,6 +986,7 @@ const (
 	orderBytes
 	orderFloat
 	orderInt
+	orderLiteral
 	orderNever
 	orderObject
 	orderStr
@@ -990,6 +1037,8 @@ func orderOf(t Type) unionOrder {
 		return orderTypeFunction
 	case *anyCallable:
 		return orderAnyCallable
+	case *LiteralType:
+		return orderLiteral
 	}
 	return orderAppDefined
 }

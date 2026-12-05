@@ -527,4 +527,5 @@ var Universe = map[string]Constructor{
 	"Mapping":    MappingConstructor,
 	"Callable":   CallableConstructor,
 	"Type":       TypeConstructor,
+	"Literal":    LiteralConstructor,
 }
