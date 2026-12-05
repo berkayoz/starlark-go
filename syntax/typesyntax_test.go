@@ -45,6 +45,14 @@ func TestTypeSyntaxParseTrees(t *testing.T) {
 			`(VarStmt Name=x Type=(BinaryExpr X=(ParenExpr X=(BinaryExpr X=str Op=| Y=int)) Op=| Y=bool))`},
 		{"type X = (\n    str\n    | list[(int)]\n)",
 			`(TypeAliasStmt Name=X Value=(ParenExpr X=(BinaryExpr X=str Op=| Y=(TypeApplyExpr Fn=list Args=((ParenExpr X=int))))))`},
+		// A long union in parentheses may put '|' at the end of each
+		// line, as the formatter (package syntax/format) prints it.
+		{"type X = (\n    str |\n    list[int] |\n    None\n)",
+			`(TypeAliasStmt Name=X Value=(ParenExpr X=(BinaryExpr X=(BinaryExpr X=str Op=| Y=(TypeApplyExpr Fn=list Args=(int))) Op=| Y=None)))`},
+		{"x: (\n    str |  # comment\n    int\n) = 1",
+			`(AssignStmt Op== LHS=x RHS=1 Type=(ParenExpr X=(BinaryExpr X=str Op=| Y=int)))`},
+		{"def f(x: (str |\n          int)) -> (\n    str |\n    None\n): pass",
+			`(DefStmt Name=f Params=(x) Body=((BranchStmt Token=pass)) ParamTypes=((ParenExpr X=(BinaryExpr X=str Op=| Y=int))) ResultType=(ParenExpr X=(BinaryExpr X=str Op=| Y=None)))`},
 		{`x: tuple[(), (int | None) | str, ((bool))]`,
 			`(VarStmt Name=x Type=(TypeApplyExpr Fn=tuple Args=((TupleExpr) (BinaryExpr X=(ParenExpr X=(BinaryExpr X=int Op=| Y=None)) Op=| Y=str) (ParenExpr X=(ParenExpr X=bool)))))`},
 		{`def f(a: int, *, b: bool = True, c): pass`,

@@ -1,6 +1,6 @@
 module go.starlark.net
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/chzyer/readline v1.5.1
@@ -9,3 +9,5 @@ require (
 	golang.org/x/term v0.41.0
 	google.golang.org/protobuf v1.36.11
 )
+
+require github.com/bazel-contrib/buildtools/v10 v10.2.0

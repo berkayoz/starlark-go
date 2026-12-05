@@ -138,7 +138,9 @@ LoopVariables = PrimaryExpr {',' PrimaryExpr} .
 TypeParams = '[' identifier {',' identifier} [','] ']' .
 
 TypeExpr  = TypeAtom {'|' TypeAtom} .
-TypeAtom  = identifier ['[' TypeArg {',' TypeArg} ']'] .
+TypeAtom  = identifier ['[' TypeArg {',' TypeArg} ']']
+          | '(' TypeExpr ')'
+          .
 TypeArg   = TypeExpr
           | '[' [TypeArg {',' TypeArg} [',']] ']'
           | '{' [string ':' TypeArg {',' string ':' TypeArg} [',']] '}'
@@ -147,6 +149,10 @@ TypeArg   = TypeExpr
           | '...'
           .
 # NOTE: with FileOptions.TolerateInvalidTypes, a TypeExpr may be any Test.
+# NOTE: within parentheses, newlines are insignificant, so a long union
+# may span several lines, with '|' at the end of each line (as the
+# formatter prints it) or at the start of each line. A '|' may not
+# precede the closing parenthesis.
 
 
 # Notation (similar to Go spec):
