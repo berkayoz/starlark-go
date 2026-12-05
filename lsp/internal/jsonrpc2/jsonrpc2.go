@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Error codes.
@@ -112,11 +113,21 @@ type wire struct {
 }
 
 // A Conn is a JSON-RPC connection.
+//
+// Messages are written by a goroutine of their own, in the order they
+// are sent, so that sending never waits for the peer to read: if both
+// peers' read goroutines sent messages synchronously, each could wait
+// for the other to read.
 type Conn struct {
 	r *bufio.Reader
 	w io.Writer
 
 	wmu    sync.Mutex
+	wcond  *sync.Cond
+	outq   [][]byte // messages to write
+	wstop  bool     // the writer exits once outq is empty
+	werr   error    // the first write error
+	wdone  chan struct{}
 	nextID atomic.Int64
 
 	mu       sync.Mutex
@@ -130,15 +141,50 @@ type Conn struct {
 
 // NewConn returns a connection reading from r and writing to w.
 func NewConn(r io.Reader, w io.Writer) *Conn {
-	return &Conn{
+	c := &Conn{
 		r:        bufio.NewReader(r),
 		w:        w,
+		wdone:    make(chan struct{}),
 		pending:  make(map[int64]chan *wire),
 		incoming: make(map[string]context.CancelFunc),
 		canceled: make(map[string]bool),
 		done:     make(chan struct{}),
 	}
+	c.wcond = sync.NewCond(&c.wmu)
+	go c.writer()
+	return c
 }
+
+// writer writes the queued messages.
+func (c *Conn) writer() {
+	defer close(c.wdone)
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	for {
+		for len(c.outq) == 0 && !c.wstop {
+			c.wcond.Wait()
+		}
+		if len(c.outq) == 0 {
+			return
+		}
+		data := c.outq[0]
+		c.outq[0] = nil
+		c.outq = c.outq[1:]
+		if c.werr != nil {
+			continue // drop
+		}
+		c.wmu.Unlock()
+		_, err := fmt.Fprintf(c.w, "Content-Length: %d\r\n\r\n%s", len(data), data)
+		c.wmu.Lock()
+		if err != nil && c.werr == nil {
+			c.werr = err
+		}
+	}
+}
+
+// flushTimeout bounds the time Run waits, when it returns, for the
+// queued messages to be written.
+const flushTimeout = time.Second
 
 // Done returns a channel closed when the connection's Run returns.
 func (c *Conn) Done() <-chan struct{} { return c.done }
@@ -158,6 +204,14 @@ func (c *Conn) Run(ctx context.Context, handler Handler) error {
 			cancel()
 		}
 		c.mu.Unlock()
+		c.wmu.Lock()
+		c.wstop = true
+		c.wcond.Broadcast()
+		c.wmu.Unlock()
+		select {
+		case <-c.wdone:
+		case <-time.After(flushTimeout):
+		}
 		close(c.done)
 	}()
 	for {
@@ -305,6 +359,8 @@ func (c *Conn) Call(ctx context.Context, method string, params, result any) erro
 	}
 }
 
+// write queues a message for the writer. It reports an error if the
+// message cannot be encoded, or if an earlier write failed.
 func (c *Conn) write(msg *wire) error {
 	msg.Version = "2.0"
 	data, err := json.Marshal(msg)
@@ -313,11 +369,15 @@ func (c *Conn) write(msg *wire) error {
 	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
-	if _, err := fmt.Fprintf(c.w, "Content-Length: %d\r\n\r\n", len(data)); err != nil {
-		return err
+	if c.werr != nil {
+		return c.werr
 	}
-	_, err = c.w.Write(data)
-	return err
+	if c.wstop {
+		return errors.New("connection closed")
+	}
+	c.outq = append(c.outq, data)
+	c.wcond.Broadcast()
+	return nil
 }
 
 // readMessage reads one framed message.

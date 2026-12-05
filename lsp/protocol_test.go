@@ -397,10 +397,21 @@ func TestRebuild(t *testing.T) {
 		})
 	}
 	waitRuns := func(n int) {
+		t.Helper()
 		r := c.server.rebuild
+		deadline := time.Now().Add(20 * time.Second)
+		timer := time.AfterFunc(20*time.Second, func() {
+			r.mu.Lock()
+			r.runsCond.Broadcast()
+			r.mu.Unlock()
+		})
+		defer timer.Stop()
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		for r.runs < n {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %d rebuild runs (got %d)", n, r.runs)
+			}
 			r.runsCond.Wait()
 		}
 	}
