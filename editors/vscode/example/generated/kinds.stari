@@ -1,0 +1,4 @@
+"""Generated from plants.txt by gen.go. DO NOT EDIT."""
+
+type PlantKind = Literal["tomato", "basil", "mint"]
+"""A kind of plant."""

@@ -58,3 +58,9 @@ Format on save and organize loads on save, in `settings.json`:
 "Go to Type Definition" (in the context menu) jumps from a name to the
 declaration of its type. It has no default key binding; bind
 `editor.action.goToTypeDefinition`, for example to `ctrl+shift+F12`.
+
+## Testing
+
+[TESTING.md](TESTING.md) is a checklist for testing the client and the
+server by hand, with the example workspace in [`example/`](example), on
+Linux, macOS and Windows.
